@@ -11,7 +11,9 @@ import org.junit.jupiter.api.Test;
 import io.github.temporalrift.timeline.domain.event.ChainBroken;
 import io.github.temporalrift.timeline.domain.event.ChainLinkAdded;
 import io.github.temporalrift.timeline.domain.event.ChainLinkThreaded;
+import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.WeaverChainStarted;
+import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
 
 class ParadoxDetectorTest {
@@ -417,5 +419,33 @@ class ParadoxDetectorTest {
         assertThat(paradoxes)
                 .extracting(DetectedParadox::type)
                 .containsExactlyInAnyOrder(ParadoxType.IMPOSSIBLE_ERASURE, ParadoxType.CHAIN_CONFLICT);
+    }
+
+    @Test
+    void detect_chainConflictOff_preservesOtherParadoxes() {
+        var eventId = UUID.randomUUID();
+        var pendingOutcome = UUID.randomUUID();
+        var event = FutureEvent.replay(
+                eventId,
+                List.of(new FutureEventDrafted(
+                        eventId,
+                        List.of(
+                                new Outcome(pendingOutcome, "erased", 100, false, true),
+                                new Outcome(UUID.randomUUID(), "empty", 0)))));
+        var rules = new ParadoxDetectionRulesPort() {
+            @Override
+            public boolean fateContradiction() {
+                return true;
+            }
+
+            @Override
+            public boolean chainConflict() {
+                return false;
+            }
+        };
+
+        assertThat(ParadoxDetector.detect(event, List.of(pendingChainLinking(eventId, pendingOutcome)), rules))
+                .extracting(DetectedParadox::type)
+                .containsExactly(ParadoxType.IMPOSSIBLE_ERASURE);
     }
 }

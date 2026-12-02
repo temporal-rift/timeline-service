@@ -32,6 +32,7 @@ import io.github.temporalrift.timeline.domain.futureevent.FutureEventNotFoundExc
 import io.github.temporalrift.timeline.domain.port.out.ExecutionEntropy;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
+import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.TapestryRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
@@ -44,6 +45,7 @@ import io.github.temporalrift.timeline.domain.weaverchain.ChainLink;
 import io.github.temporalrift.timeline.domain.weaverchain.InvalidChainLinkException;
 import io.github.temporalrift.timeline.domain.weaverchain.LinkEraNotSuccessiveException;
 import io.github.temporalrift.timeline.domain.weaverchain.NoPendingLinkException;
+import io.github.temporalrift.timeline.domain.weaverchain.TapestryProtection;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
 
 /**
@@ -81,6 +83,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     private final ExecutionEntropy entropy;
     private final WeaverChainRulesPort rules;
     private final TapestryRulesPort tapestryRules;
+    private final ParadoxDetectionRulesPort paradoxRules;
     private final Clock clock;
 
     // The two ExecutionEntropy beans are conditional on opposite values of game.simulation.enabled,
@@ -95,6 +98,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
             ExecutionEntropy entropy,
             WeaverChainRulesPort rules,
             TapestryRulesPort tapestryRules,
+            ParadoxDetectionRulesPort paradoxRules,
             Clock clock) {
         this.chains = chains;
         this.sagas = sagas;
@@ -104,6 +108,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
         this.entropy = entropy;
         this.rules = rules;
         this.tapestryRules = tapestryRules;
+        this.paradoxRules = paradoxRules;
         this.clock = clock;
     }
 
@@ -388,43 +393,67 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
 
     @Override
     @Transactional
+    public boolean blockAnnihilate(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId) {
+        if (tapestryRules.protection() != TapestryProtection.BLOCKS_ERASURE) {
+            return false;
+        }
+        boolean blocked = false;
+        for (var saga : sagas.findOpenByGame(gameId)) {
+            if (isProtectionArmed(saga, eraNumber)
+                    && matchesPendingLink(chains.findById(saga.chainId()), eraNumber, targetEventId, targetOutcomeId)) {
+                consumeProtection(saga, gameId, eraNumber, targetEventId, targetOutcomeId, saga.breakGuardEra());
+                blocked = true;
+            }
+        }
+        return blocked;
+    }
+
+    @Override
+    @Transactional
     public void annihilateOutcome(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId) {
         for (var saga : sagas.findOpenByGame(gameId)) {
-            protectPendingLinkIfArmed(saga, gameId, eraNumber, targetEventId, targetOutcomeId);
+            reactToErasure(saga, gameId, eraNumber, targetEventId, targetOutcomeId);
         }
     }
 
-    /**
-     * An older-era pending link expires before matching the annihilated outcome. For a current-era match with armed
-     * Tapestry, the protection is consumed. Under the default rule the link stays pending, so {@code ParadoxDetector}
-     * raises {@code CHAIN_CONFLICT} at era resolution, and the saga records a break guard for this era: if that
-     * paradox cascades, the link only clears. Under the absorbing rule the link clears at once, its erased outcome
-     * being unable to win. Without protection the link remains pending for the detector as well.
-     */
-    private void protectPendingLinkIfArmed(
-            WeaverChainSagaState saga, UUID gameId, int eraNumber, UUID eventId, UUID outcomeId) {
+    private void reactToErasure(WeaverChainSagaState saga, UUID gameId, int eraNumber, UUID eventId, UUID outcomeId) {
         var chain = chains.findById(saga.chainId());
         var pending = chain.pendingLink();
-        if (pending == null) {
+        if (pending != null && pending.eraNumber() < eraNumber) {
+            expirePendingLink(gameId, eraNumber, saga, chain);
+        }
+        if (!matchesPendingLink(chain, eraNumber, eventId, outcomeId)) {
             return;
         }
-        if (pending.eraNumber() != eraNumber) {
-            if (pending.eraNumber() < eraNumber) {
-                expirePendingLink(gameId, eraNumber, saga, chain);
-            }
-            return;
+        var protection = tapestryRules.protection();
+        boolean protectedNow = isProtectionArmed(saga, eraNumber);
+        boolean absorbs = protectedNow && protection == TapestryProtection.ABSORBS;
+        boolean chainConflict = paradoxRules.chainConflict();
+        if (protectedNow && protection != TapestryProtection.BLOCKS_ERASURE) {
+            Integer breakGuard = !absorbs && chainConflict ? Integer.valueOf(eraNumber) : saga.breakGuardEra();
+            consumeProtection(saga, gameId, eraNumber, eventId, outcomeId, breakGuard);
         }
-        if (!pending.eventId().equals(eventId) || !pending.outcomeId().equals(outcomeId)) {
-            return;
+        if (absorbs) {
+            clearPendingLink(gameId, eraNumber, saga, chain, InvalidationCause.ANNIHILATE_ABSORBED);
+        } else if (!chainConflict) {
+            clearPendingLink(gameId, eraNumber, saga, chain, InvalidationCause.OUTCOME_ANNIHILATED);
         }
-        // Protection is scoped to the era it was armed in — an unconsumed TAPESTRY from an earlier era
-        // must not still be treated as active protection.
-        boolean protectedNow =
-                saga.tapestryProtected() && Integer.valueOf(eraNumber).equals(saga.tapestryUsedEra());
-        if (!protectedNow) {
-            return;
-        }
-        boolean absorbs = tapestryRules.tapestryAbsorbsChainConflict();
+    }
+
+    private static boolean matchesPendingLink(WeaverChain chain, int eraNumber, UUID eventId, UUID outcomeId) {
+        var pending = chain.pendingLink();
+        return pending != null
+                && pending.eraNumber() == eraNumber
+                && pending.eventId().equals(eventId)
+                && pending.outcomeId().equals(outcomeId);
+    }
+
+    private static boolean isProtectionArmed(WeaverChainSagaState saga, int eraNumber) {
+        return saga.tapestryProtected() && Integer.valueOf(eraNumber).equals(saga.tapestryUsedEra());
+    }
+
+    private void consumeProtection(
+            WeaverChainSagaState saga, UUID gameId, int eraNumber, UUID eventId, UUID outcomeId, Integer breakGuard) {
         sagas.save(new WeaverChainSagaState(
                 saga.chainId(),
                 gameId,
@@ -433,7 +462,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
                 false,
                 saga.tapestryUsedEra(),
                 saga.reweaveUsedEra(),
-                absorbs ? saga.breakGuardEra() : Integer.valueOf(eraNumber)));
+                breakGuard));
         publisher.publish(TimelineEventEnvelope.create(
                 saga.chainId(),
                 AGGREGATE_TYPE,
@@ -442,9 +471,6 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
                 new ChainProtectionConsumedEvent(
                         gameId, eraNumber, saga.chainId(), saga.playerId(), eventId, outcomeId),
                 clock));
-        if (absorbs) {
-            clearPendingLink(gameId, eraNumber, saga, chain, InvalidationCause.ANNIHILATE_ABSORBED);
-        }
     }
 
     @Override

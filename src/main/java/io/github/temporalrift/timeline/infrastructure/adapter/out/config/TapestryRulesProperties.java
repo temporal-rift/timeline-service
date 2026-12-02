@@ -4,8 +4,14 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import io.github.temporalrift.timeline.domain.port.out.TapestryRulesPort;
+import io.github.temporalrift.timeline.domain.weaverchain.TapestryProtection;
 
-/** Binds {@code game.rules.tapestry-absorbs-chain-conflict}; absent means {@code false}, the default rule. */
-@ConfigurationProperties("game.rules")
-public record TapestryRulesProperties(@DefaultValue("false") boolean tapestryAbsorbsChainConflict)
-        implements TapestryRulesPort {}
+@ConfigurationProperties(TapestryRulesProperties.PREFIX)
+public record TapestryRulesProperties(
+        @DefaultValue("CONFLICT_STANDS") TapestryProtection protection) implements TapestryRulesPort {
+
+    static final String PREFIX = "game.rules.tapestry";
+    static final String RETIRED_KEY = "game.rules.tapestry-absorbs-chain-conflict";
+    static final String MIGRATION =
+            "Replace " + RETIRED_KEY + " with " + PREFIX + ".protection (false = CONFLICT_STANDS, true = ABSORBS)";
+}

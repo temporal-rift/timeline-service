@@ -6,6 +6,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.weaverchain.ChainStatus;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
 
@@ -46,6 +47,12 @@ public final class ParadoxDetector {
                 ? event.writtenOutcome().map(WrittenOutcome::outcomeId).orElse(null)
                 : null;
         return detect(event.outcomes(), event.collidedPairs(), event.id(), chains, written);
+    }
+
+    /** Evaluates both configured paradox switches for the event. */
+    public static List<DetectedParadox> detect(
+            FutureEvent event, List<WeaverChain> chains, ParadoxDetectionRulesPort rules) {
+        return detect(event, rules.chainConflict() ? chains : List.of(), rules.fateContradiction());
     }
 
     /**

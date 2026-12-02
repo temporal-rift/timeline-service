@@ -24,6 +24,7 @@ import io.github.temporalrift.timeline.domain.event.ChainProtectionConsumedEvent
 import io.github.temporalrift.timeline.domain.event.ChainReAnchoredEvent;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.OutcomeApplied;
 import io.github.temporalrift.timeline.domain.event.ParadoxCascaded;
 import io.github.temporalrift.timeline.domain.event.ParadoxDetected;
@@ -75,6 +76,7 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
             case AdjustedBandsPublished e -> publish("AdjustedBandsPublished", mapper.toWire(e), event);
             case CorruptInversionConfirmed e -> publish("CorruptInversionConfirmed", mapper.toWire(e), event);
             case AnnihilationResolved e -> publish("AnnihilationResolved", mapper.toWire(e), event);
+            case MimicCopyResolved e -> publish("MimicCopyResolved", mapper.toWire(e), event);
             case ChainLinkThreadedEvent e -> publish("ChainLinkThreaded", mapper.toWire(e), event);
             case ChainLinkAddedEvent e -> publish("ChainLinkAdded", mapper.toWire(e), event);
             case ChainCompletedEvent e -> publish("ChainCompleted", mapper.toWire(e), event);

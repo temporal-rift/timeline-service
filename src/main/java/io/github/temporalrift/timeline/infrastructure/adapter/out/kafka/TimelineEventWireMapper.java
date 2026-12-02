@@ -20,6 +20,7 @@ import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.C
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.CorruptInversionConfirmedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.EraResolutionCompletedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.EraTerminalResolution;
+import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.MimicCopyResolvedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.OutcomeAppliedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.OutcomeAppliedProbabilityState;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ParadoxCascadedPayload;
@@ -49,6 +50,7 @@ import io.github.temporalrift.timeline.domain.event.ChainProtectionConsumedEvent
 import io.github.temporalrift.timeline.domain.event.ChainReAnchoredEvent;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.OutcomeApplied;
 import io.github.temporalrift.timeline.domain.event.ParadoxCascaded;
 import io.github.temporalrift.timeline.domain.event.ParadoxDetected;
@@ -104,6 +106,11 @@ interface TimelineEventWireMapper {
 
     CorruptInversionConfirmedPayload toWire(CorruptInversionConfirmed event);
 
+    MimicCopyResolvedPayload toWire(MimicCopyResolved event);
+
+    @Mapping(
+            target = "blockedByChainProtection",
+            expression = "java(event.blockedByChainProtection() ? Boolean.TRUE : null)")
     AnnihilationResolvedPayload toWire(AnnihilationResolved event);
 
     ChainLinkThreadedPayload toWire(ChainLinkThreadedEvent event);

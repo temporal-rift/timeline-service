@@ -13,5 +13,6 @@ import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort
 @ConfigurationProperties("game.rules.paradox")
 public record ParadoxRulesProperties(
         @DefaultValue("true") boolean fateContradiction,
-        @DefaultValue("true") boolean detonateContestsStabilize)
+        @DefaultValue("true") boolean detonateContestsStabilize,
+        @DefaultValue("true") boolean chainConflict)
         implements ParadoxDetectionRulesPort, ParadoxContestRulesPort {}

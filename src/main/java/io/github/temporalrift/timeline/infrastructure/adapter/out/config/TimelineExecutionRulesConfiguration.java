@@ -98,7 +98,14 @@ class TimelineExecutionRulesConfiguration {
 
     @Bean
     ExecutionRulesValidator executionTapestryRulesValidator(Validator validator) {
-        return tapestryBinding(validator).validator();
+        var binding = tapestryBinding(validator);
+        return properties -> {
+            if (properties.containsKey(TapestryRulesProperties.RETIRED_KEY)) {
+                throw new InvalidExecutionRulesException(
+                        TapestryRulesProperties.RETIRED_KEY, TapestryRulesProperties.MIGRATION);
+            }
+            binding.bind(properties);
+        };
     }
 
     @Bean
@@ -171,7 +178,7 @@ class TimelineExecutionRulesConfiguration {
     }
 
     private static ExecutionRulesBinding<TapestryRulesProperties> tapestryBinding(Validator validator) {
-        return new ExecutionRulesBinding<>(TapestryRulesProperties.class, RULES_PREFIX, validator);
+        return new ExecutionRulesBinding<>(TapestryRulesProperties.class, TapestryRulesProperties.PREFIX, validator);
     }
 
     private static ExecutionRulesBinding<ForesightRulesProperties> foresightBinding(Validator validator) {

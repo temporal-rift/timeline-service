@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
@@ -21,6 +22,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -43,6 +45,7 @@ import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
+import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.OutcomeAnnihilated;
 import io.github.temporalrift.timeline.domain.event.OutcomeWritten;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
@@ -62,6 +65,7 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.I
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityBandRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
+import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
@@ -114,6 +118,7 @@ class ReplayRoundActionsCommandHandlerTest {
     private int factionBetLatestRound = 2;
 
     private ReplayRoundActionsCommandHandler handler;
+    private ProcessedEventPort processedEvents = (roundId, consumer) -> true;
 
     @BeforeEach
     void setUp() {
@@ -121,6 +126,7 @@ class ReplayRoundActionsCommandHandlerTest {
         lenient().when(rules.probabilityCeiling()).thenReturn(90);
         handler = new ReplayRoundActionsCommandHandler(
                 buffer,
+                (roundId, consumer) -> processedEvents.claim(roundId, consumer),
                 futureEvents,
                 eraIndex,
                 scanEntitlements,
@@ -681,6 +687,8 @@ class ReplayRoundActionsCommandHandlerTest {
 
     @Test
     void replay_mimicCopiesCorrelatedPush_appliesTwoIndependentPushes() {
+        var replayedRounds = new HashSet<UUID>();
+        processedEvents = (roundId, consumer) -> replayedRounds.add(roundId);
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
@@ -702,6 +710,11 @@ class ReplayRoundActionsCommandHandlerTest {
         assertThat(probabilityOf(futureEvent, a)).isEqualTo(90);
         assertThat(probabilityOf(futureEvent, a) + probabilityOf(futureEvent, b) + probabilityOf(futureEvent, c))
                 .isEqualTo(100);
+        assertMimicResult(mimicPlayer, eventId, a, true, true);
+
+        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+
+        assertMimicResult(mimicPlayer, eventId, a, true, true);
     }
 
     @Test
@@ -915,19 +928,51 @@ class ReplayRoundActionsCommandHandlerTest {
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         assertThat(probabilityOf(futureEvent, a)).isEqualTo(50);
+        assertMimicResult(mimicPlayer, eventId, a, true, false);
     }
 
     @Test
     void replay_mimicWithNoCorrelatedCard_hasNoEffect() {
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
+        var mimicPlayer = UUID.randomUUID();
         given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(mimic(UUID.randomUUID(), eventId, a)));
+                .willReturn(List.of(mimic(mimicPlayer, eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         then(futureEvents).should(never()).findById(any());
         then(futureEvents).should(never()).append(any(), any());
+        assertMimicResult(mimicPlayer, eventId, a, false, false);
+    }
+
+    @Test
+    void replay_nullifiedMimicDoesNotPublishAResult() {
+        var mimicPlayer = UUID.randomUUID();
+        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
+                .willReturn(List.of(
+                        mimic(mimicPlayer, UUID.randomUUID(), UUID.randomUUID()),
+                        nullifyTargets(UUID.randomUUID(), List.of(mimicPlayer))));
+
+        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+
+        then(publisher).should(never()).publish(argThat(event -> event.payload() instanceof MimicCopyResolved));
+    }
+
+    private void assertMimicResult(UUID player, UUID eventId, UUID outcomeId, boolean copied, boolean tookEffect) {
+        then(publisher)
+                .should()
+                .publish(argThat(event -> event.gameId().equals(GAME_ID)
+                        && event.payload()
+                                .equals(new MimicCopyResolved(
+                                        GAME_ID,
+                                        ERA_NUMBER,
+                                        ROUND_NUMBER,
+                                        player,
+                                        eventId,
+                                        outcomeId,
+                                        copied,
+                                        tookEffect))));
     }
 
     @Test
@@ -1947,14 +1992,20 @@ class ReplayRoundActionsCommandHandlerTest {
         then(futureEvents).should(never()).append(any(), any());
         then(weaverChainSaga).shouldHaveNoInteractions();
         then(cascadeCarryForward).shouldHaveNoInteractions();
-        if (laterRound == 2) {
-            var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-            then(publisher).should().publish(captor.capture());
-            assertThat(captor.getValue().payload())
-                    .isEqualTo(new AdjustedBandsPublished(GAME_ID, ERA_NUMBER, List.of()));
-        } else {
-            then(publisher).shouldHaveNoInteractions();
+        if ("MIMIC".equals(effect)) {
+            then(publisher)
+                    .should()
+                    .publish(argThat(event -> event.payload() instanceof MimicCopyResolved result
+                            && result.copied()
+                            && !result.tookEffect()));
         }
+        if (laterRound == 2) {
+            then(publisher)
+                    .should()
+                    .publish(argThat(event ->
+                            event.payload().equals(new AdjustedBandsPublished(GAME_ID, ERA_NUMBER, List.of()))));
+        }
+        then(publisher).shouldHaveNoMoreInteractions();
     }
 
     @ParameterizedTest
@@ -2058,7 +2109,12 @@ class ReplayRoundActionsCommandHandlerTest {
 
         assertThat(futureEvent.outcomes()).containsExactlyElementsOf(before);
         then(futureEvents).should(never()).append(any(), any());
-        then(publisher).shouldHaveNoInteractions();
+        then(publisher)
+                .should()
+                .publish(argThat(event -> event.payload() instanceof MimicCopyResolved result
+                        && result.copied()
+                        && !result.tookEffect()));
+        then(publisher).shouldHaveNoMoreInteractions();
         then(rules).shouldHaveNoInteractions();
     }
 
@@ -2729,7 +2785,37 @@ class ReplayRoundActionsCommandHandlerTest {
 
         assertThat(annihilationResolutions())
                 .containsExactly(new AnnihilationResolved(
-                        GAME_ID, ERA_NUMBER, ROUND_NUMBER, player, eventId, leader, true, true));
+                        GAME_ID, ERA_NUMBER, ROUND_NUMBER, player, eventId, leader, true, true, false));
+    }
+
+    @Test
+    void replay_tapestryCanBlockSameRoundAnnihilateWithoutMovingAnyWeight() {
+        var eventId = UUID.randomUUID();
+        var a = UUID.randomUUID();
+        var b = UUID.randomUUID();
+        var c = UUID.randomUUID();
+        var weaver = UUID.randomUUID();
+        var eraser = UUID.randomUUID();
+        var event = drafted(eventId, outcome(a, 40), outcome(b, 35), outcome(c, 25));
+        given(futureEvents.findById(eventId)).willReturn(event);
+        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
+                .willReturn(List.of(
+                        specialActionBy(eraser, "ANNIHILATE", eventId, b),
+                        specialActionBy(weaver, "TAPESTRY", null, null)));
+        given(weaverChainSaga.blockAnnihilate(GAME_ID, ERA_NUMBER, eventId, b)).willReturn(true);
+
+        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+
+        var order = inOrder(weaverChainSaga);
+        order.verify(weaverChainSaga).playTapestry(GAME_ID, ERA_NUMBER, weaver);
+        order.verify(weaverChainSaga).blockAnnihilate(GAME_ID, ERA_NUMBER, eventId, b);
+        then(weaverChainSaga).should(never()).annihilateOutcome(any(), anyInt(), any(), any());
+        then(futureEvents).should(never()).append(any(), any());
+        assertThat(event.isEligible(b)).isTrue();
+        assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(40, 35, 25);
+        assertThat(annihilationResolutions())
+                .containsExactly(new AnnihilationResolved(
+                        GAME_ID, ERA_NUMBER, ROUND_NUMBER, eraser, eventId, b, false, false, true));
     }
 
     @Test

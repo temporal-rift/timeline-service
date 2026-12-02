@@ -19,10 +19,10 @@ public interface WeaverChainSagaUseCase {
     /** Moves the chain's pending link to a different live outcome of the current era; the link stays pending. */
     void playReweave(UUID gameId, int eraNumber, UUID playerId, UUID targetEventId, UUID targetOutcomeId);
 
-    /**
-     * Reacts to an outcome becoming annihilated: consumes armed Tapestry protection and clears the chain's
-     * pending link without penalty when it matches, otherwise leaves it pending for paradox detection to evaluate.
-     */
+    /** Consumes any matching current-era blocking protection before erasure. Returns whether to block this play. */
+    boolean blockAnnihilate(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId);
+
+    /** Reacts to an accepted erasure, consuming protection and clearing or retaining the pending link per the rules. */
     void annihilateOutcome(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId);
 
     /**

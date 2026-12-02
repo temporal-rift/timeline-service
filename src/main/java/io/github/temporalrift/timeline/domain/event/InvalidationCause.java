@@ -13,6 +13,8 @@ public enum InvalidationCause {
     CHAIN_CONFLICT_CLEARED,
     /** Armed Tapestry absorbed an Annihilate against the link under the absorbing rule. */
     ANNIHILATE_ABSORBED,
+    /** The linked outcome was erased with Chain Conflict detection disabled. */
+    OUTCOME_ANNIHILATED,
     /** The game ended with the link pending. */
     GAME_ENDED
 }
