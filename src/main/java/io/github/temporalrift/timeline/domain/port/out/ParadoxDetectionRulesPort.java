@@ -7,7 +7,5 @@ public interface ParadoxDetectionRulesPort {
     boolean fateContradiction();
 
     /** Whether an erased pending chain link raises {@code CHAIN_CONFLICT}; on by default. */
-    default boolean chainConflict() {
-        return true;
-    }
+    boolean chainConflict();
 }

@@ -51,6 +51,7 @@ import io.github.temporalrift.timeline.domain.futureevent.ParadoxType;
 import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
+import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionPhaseRepository.CreateResult;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
@@ -133,7 +134,17 @@ class ParadoxResolutionSagaImplTest {
                 chains,
                 weaverChainSaga,
                 settleCascades,
-                () -> true,
+                new ParadoxDetectionRulesPort() {
+                    @Override
+                    public boolean fateContradiction() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean chainConflict() {
+                        return true;
+                    }
+                },
                 () -> detonateContestsStabilize,
                 clock,
                 StubExecutionEntropy.using(random));

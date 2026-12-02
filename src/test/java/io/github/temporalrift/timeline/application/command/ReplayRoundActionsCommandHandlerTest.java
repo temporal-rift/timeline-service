@@ -718,6 +718,26 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
+    void replay_mimicOnStalledEvent_reportsCopiedWithoutEffect() {
+        var eventId = UUID.randomUUID();
+        var a = UUID.randomUUID();
+        var b = UUID.randomUUID();
+        var futureEvent = drafted(eventId, outcome(a, 60), outcome(b, 40));
+        futureEvent.markStalled();
+        given(futureEvents.findById(eventId)).willReturn(futureEvent);
+        var pushingPlayer = UUID.randomUUID();
+        var mimicPlayer = UUID.randomUUID();
+        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
+                .willReturn(
+                        List.of(cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a), mimic(mimicPlayer, eventId, a)));
+
+        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+
+        assertThat(probabilityOf(futureEvent, a)).isEqualTo(60);
+        assertMimicResult(mimicPlayer, eventId, a, true, false);
+    }
+
+    @Test
     void replay_mimicSelectsStrongestQualifyingCardRegardlessOfSubmissionOrder() {
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();

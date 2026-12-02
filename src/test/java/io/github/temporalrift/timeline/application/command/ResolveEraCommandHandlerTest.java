@@ -44,6 +44,7 @@ import io.github.temporalrift.timeline.domain.futureevent.ParadoxType;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
+import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.StubExecutionEntropy;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
@@ -102,7 +103,17 @@ class ResolveEraCommandHandlerTest {
                 chainSagas,
                 chains,
                 weaverChainSaga,
-                () -> true,
+                new ParadoxDetectionRulesPort() {
+                    @Override
+                    public boolean fateContradiction() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean chainConflict() {
+                        return true;
+                    }
+                },
                 clock,
                 StubExecutionEntropy.using(random));
         given(chainSagas.findOpenByGame(any())).willReturn(List.of());
