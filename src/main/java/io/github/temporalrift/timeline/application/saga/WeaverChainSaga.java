@@ -483,9 +483,9 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     }
 
     /**
-     * A link whose outcome was annihilated did not lose the draw: its Chain Conflict was cleared, so it clears as
-     * {@code CHAIN_CONFLICT_CLEARED}, like a protected link whose conflict cascaded. Only a link whose outcome stayed
-     * eligible and lost clears as {@code RESOLVED_DIFFERENTLY}.
+     * Erasures processed with Chain Conflict disabled clear the pending link immediately. A pending link that
+     * reaches the draw with an erased outcome clears as {@code CHAIN_CONFLICT_CLEARED}. A link whose outcome
+     * stayed eligible and lost clears as {@code RESOLVED_DIFFERENTLY}.
      */
     private void resolvePendingLinkForSaga(
             WeaverChainSagaState saga,

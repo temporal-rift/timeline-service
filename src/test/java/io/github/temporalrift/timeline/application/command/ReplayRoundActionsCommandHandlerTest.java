@@ -710,10 +710,10 @@ class ReplayRoundActionsCommandHandlerTest {
         assertThat(probabilityOf(futureEvent, a)).isEqualTo(90);
         assertThat(probabilityOf(futureEvent, a) + probabilityOf(futureEvent, b) + probabilityOf(futureEvent, c))
                 .isEqualTo(100);
-        assertMimicResult(mimicPlayer, eventId, a, true, true);
-
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
+        then(buffer).should().findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        then(publisher).should(times(1)).publish(argThat(event -> event.payload() instanceof MimicCopyResolved));
         assertMimicResult(mimicPlayer, eventId, a, true, true);
     }
 
@@ -2816,6 +2816,54 @@ class ReplayRoundActionsCommandHandlerTest {
         assertThat(annihilationResolutions())
                 .containsExactly(new AnnihilationResolved(
                         GAME_ID, ERA_NUMBER, ROUND_NUMBER, eraser, eventId, b, false, false, true));
+    }
+
+    @Test
+    void replay_tapestryBlocksOnlyTheProtectedOutcomeWhenTwoAnnihilatesShareAnEvent() {
+        var eventId = UUID.randomUUID();
+        var a = UUID.randomUUID();
+        var protectedOutcome = UUID.randomUUID();
+        var unprotectedOutcome = UUID.randomUUID();
+        var blockedEraser = UUID.randomUUID();
+        var otherEraser = UUID.randomUUID();
+        var event = drafted(eventId, outcome(a, 40), outcome(protectedOutcome, 35), outcome(unprotectedOutcome, 25));
+        given(futureEvents.findById(eventId)).willReturn(event);
+        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
+                .willReturn(List.of(
+                        specialActionBy(blockedEraser, "ANNIHILATE", eventId, protectedOutcome),
+                        specialActionBy(otherEraser, "ANNIHILATE", eventId, unprotectedOutcome)));
+        given(weaverChainSaga.blockAnnihilate(eq(GAME_ID), eq(ERA_NUMBER), eq(eventId), any(UUID.class)))
+                .willAnswer(invocation -> protectedOutcome.equals(invocation.getArgument(3)));
+
+        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+
+        assertThat(event.isEligible(protectedOutcome)).isTrue();
+        assertThat(event.isAnnihilated(unprotectedOutcome)).isTrue();
+        assertThat(probabilityOf(event, unprotectedOutcome)).isZero();
+        then(weaverChainSaga).should(never()).annihilateOutcome(GAME_ID, ERA_NUMBER, eventId, protectedOutcome);
+        then(weaverChainSaga).should().annihilateOutcome(GAME_ID, ERA_NUMBER, eventId, unprotectedOutcome);
+        assertThat(annihilationResolutions())
+                .containsExactlyInAnyOrder(
+                        new AnnihilationResolved(
+                                GAME_ID,
+                                ERA_NUMBER,
+                                ROUND_NUMBER,
+                                blockedEraser,
+                                eventId,
+                                protectedOutcome,
+                                false,
+                                false,
+                                true),
+                        new AnnihilationResolved(
+                                GAME_ID,
+                                ERA_NUMBER,
+                                ROUND_NUMBER,
+                                otherEraser,
+                                eventId,
+                                unprotectedOutcome,
+                                true,
+                                false,
+                                false));
     }
 
     @Test

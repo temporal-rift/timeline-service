@@ -22,7 +22,10 @@ public interface WeaverChainSagaUseCase {
     /** Consumes any matching current-era blocking protection before erasure. Returns whether to block this play. */
     boolean blockAnnihilate(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId);
 
-    /** Reacts to an accepted erasure, consuming protection and clearing or retaining the pending link per the rules. */
+    /**
+     * Reacts after a direct Annihilate or a carried Cascade applies its erasure. Direct Annihilate must first pass
+     * {@link #blockAnnihilate}. Cascade reapplies its erasure at era setup before current-era protection can arm.
+     */
     void annihilateOutcome(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId);
 
     /**

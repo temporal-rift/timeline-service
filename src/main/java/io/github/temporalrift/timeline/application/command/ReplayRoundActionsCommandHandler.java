@@ -229,6 +229,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var corruptTargets = resolveCorruptTargets(sorted, cancelled);
         var amplifyMultipliers = resolveAmplifyMultipliers(sorted, eligibleActionByPlayer, cancelled);
         var redirectedActions = resolveRedirectedActions(sorted, eligibleActionByPlayer, cancelled);
+        // A submitted transfer can match a Mimic on a stalled event, whose weights stay locked.
         var mimics = resolveMimicTargets(submitted, cancelled);
         // Defensive, not just relying on the producer-side invariant that RALLY is only ever buffered into
         // round 1 — even if a RALLY entry somehow reached another round's buffer, it would not be consulted.
@@ -1010,6 +1011,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             int roundNumber,
             Map<BufferedAction, Optional<BufferedAction>> mimics,
             Set<UUID> tookEffectEnvelopeIds) {
+        // Game-service accepts one action per player per round. Keep the fact unique even if input repeats.
         var reportedPlayers = new HashSet<UUID>();
         mimics.forEach((mimic, transfer) -> {
             if (mimic.targetEventId() == null
