@@ -5,4 +5,7 @@ public interface ParadoxDetectionRulesPort {
 
     /** Whether an annihilated written outcome raises {@code FATE_CONTRADICTION}; on by default. */
     boolean fateContradiction();
+
+    /** Whether an erased pending chain link raises {@code CHAIN_CONFLICT}; on by default. */
+    boolean chainConflict();
 }

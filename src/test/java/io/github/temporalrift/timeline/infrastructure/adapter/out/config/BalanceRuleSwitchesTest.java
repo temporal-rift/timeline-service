@@ -9,11 +9,13 @@ import java.util.Optional;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import io.github.temporalrift.timeline.domain.execution.InvalidExecutionRulesException;
 import io.github.temporalrift.timeline.domain.port.out.ExecutionRules;
 import io.github.temporalrift.timeline.domain.port.out.ForesightRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.TapestryRulesPort;
+import io.github.temporalrift.timeline.domain.weaverchain.TapestryProtection;
 
 /** The Tapestry and Foresight rules bind with their defaults and are served from an execution context. */
 class BalanceRuleSwitchesTest {
@@ -22,33 +24,43 @@ class BalanceRuleSwitchesTest {
             Validation.buildDefaultValidatorFactory().getValidator();
 
     private final ExecutionRulesBinding<TapestryRulesProperties> tapestry =
-            new ExecutionRulesBinding<>(TapestryRulesProperties.class, "game.rules", VALIDATOR);
+            new ExecutionRulesBinding<>(TapestryRulesProperties.class, "game.rules.tapestry", VALIDATOR);
     private final ExecutionRulesBinding<ForesightRulesProperties> foresight =
             new ExecutionRulesBinding<>(ForesightRulesProperties.class, "game.rules.foresight", VALIDATOR);
 
     @Test
     void tapestryKeepsTheConflictUnlessConfiguredToAbsorbIt() {
-        assertThat(tapestry.bind(Map.of()).tapestryAbsorbsChainConflict()).isFalse();
-        assertThat(tapestry.bind(Map.of("game.rules.tapestry-absorbs-chain-conflict", "false"))
-                        .tapestryAbsorbsChainConflict())
-                .isFalse();
-        assertThat(tapestry.bind(Map.of("game.rules.tapestry-absorbs-chain-conflict", "true"))
-                        .tapestryAbsorbsChainConflict())
-                .isTrue();
-        assertThat(ExecutionRulesBinding.requiredKeys(TapestryRulesProperties.class, "game.rules"))
+        assertThat(tapestry.bind(Map.of()).protection()).isEqualTo(TapestryProtection.CONFLICT_STANDS);
+        assertThat(tapestry.bind(Map.of("game.rules.tapestry.protection", "ABSORBS"))
+                        .protection())
+                .isEqualTo(TapestryProtection.ABSORBS);
+        assertThat(ExecutionRulesBinding.requiredKeys(TapestryRulesProperties.class, "game.rules.tapestry"))
                 .isEmpty();
+    }
+
+    @Test
+    void retiredTapestryKeyFailsStartupAndNamesTheReplacement() {
+        new ApplicationContextRunner()
+                .withUserConfiguration(TapestryConfigurationMigration.class)
+                .withPropertyValues("game.rules.tapestry-absorbs-chain-conflict=true")
+                .run(context -> assertThat(context.getStartupFailure())
+                        .hasStackTraceContaining("game.rules.tapestry-absorbs-chain-conflict")
+                        .hasStackTraceContaining("game.rules.tapestry.protection"));
     }
 
     @Test
     void aContextServesItsOwnTapestryRule() {
         var context =
-                new ExecutionRules.Rules("t".repeat(64), Map.of("game.rules.tapestry-absorbs-chain-conflict", "true"));
+                new ExecutionRules.Rules("t".repeat(64), Map.of("game.rules.tapestry.protection", "BLOCKS_ERASURE"));
         ExecutionRules active = () -> Optional.of(context);
 
         var port = ExecutionRulesBinding.servedFrom(
-                TapestryRulesPort.class, active, tapestry, new TapestryRulesProperties(false));
+                TapestryRulesPort.class,
+                active,
+                tapestry,
+                new TapestryRulesProperties(TapestryProtection.CONFLICT_STANDS));
 
-        assertThat(port.tapestryAbsorbsChainConflict()).isTrue();
+        assertThat(port.protection()).isEqualTo(TapestryProtection.BLOCKS_ERASURE);
     }
 
     @Test

@@ -4,9 +4,8 @@ import java.util.UUID;
 
 /**
  * What one non-cancelled {@code ANNIHILATE} did to its target, read from the event's state before the round's
- * Annihilates applied: {@code erased} when the target was still eligible, {@code wasLeading} when its probability
- * equalled the highest eligible probability (ties included). game-service's {@code ANNIHILATED_OUTCOME} scoring
- * consumes it. Not event-sourced.
+ * Annihilates applied. {@code wasLeading} includes ties. {@code erased} is false if the outcome was already
+ * ineligible or this play was blocked by Tapestry. The fact feeds scoring and is not event-sourced.
  */
 public record AnnihilationResolved(
         UUID gameId,
@@ -16,4 +15,5 @@ public record AnnihilationResolved(
         UUID targetEventId,
         UUID targetOutcomeId,
         boolean erased,
-        boolean wasLeading) {}
+        boolean wasLeading,
+        boolean blockedByChainProtection) {}

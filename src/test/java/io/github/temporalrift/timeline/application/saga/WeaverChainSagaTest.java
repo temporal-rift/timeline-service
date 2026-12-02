@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -54,6 +55,7 @@ import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
+import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.StubExecutionEntropy;
 import io.github.temporalrift.timeline.domain.port.out.TapestryRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
@@ -64,6 +66,7 @@ import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository
 import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaState;
 import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaStatus;
 import io.github.temporalrift.timeline.domain.weaverchain.ChainStatus;
+import io.github.temporalrift.timeline.domain.weaverchain.TapestryProtection;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverChainNotFoundException;
 
@@ -90,10 +93,20 @@ class WeaverChainSagaTest {
 
     private static final WeaverChainRulesPort THREE_LINK_CHAINS = () -> 3;
 
-    /** The Tapestry rule each test runs under; {@code false} is the default rule, read when the saga acts. */
-    private boolean tapestryAbsorbs;
+    private TapestryProtection protection = TapestryProtection.CONFLICT_STANDS;
+    private final TapestryRulesPort tapestry = () -> protection;
+    private boolean chainConflict = true;
+    private final ParadoxDetectionRulesPort paradoxRules = new ParadoxDetectionRulesPort() {
+        @Override
+        public boolean fateContradiction() {
+            return true;
+        }
 
-    private final TapestryRulesPort tapestry = () -> tapestryAbsorbs;
+        @Override
+        public boolean chainConflict() {
+            return chainConflict;
+        }
+    };
 
     FakeChains chains;
     FakeSagas sagas;
@@ -112,10 +125,72 @@ class WeaverChainSagaTest {
                 StubExecutionEntropy.unpredictable(),
                 THREE_LINK_CHAINS,
                 tapestry,
+                paradoxRules,
                 clock);
     }
 
     private record Coordinate(UUID eventId, UUID outcomeId) {}
+
+    @Test
+    void blockingTapestryProtectsThePendingOutcomeOnceAndItCanStillConfirm() {
+        protection = TapestryProtection.BLOCKS_ERASURE;
+        var chainId = openChainWithConfirmedLinks(2);
+        var coordinate = stubValidCoordinate();
+        saga.playThread(GAME_ID, ERA, PLAYER_ID, coordinate.eventId(), coordinate.outcomeId());
+        saga.playTapestry(GAME_ID, ERA, PLAYER_ID);
+
+        assertThat(saga.blockAnnihilate(GAME_ID, ERA, coordinate.eventId(), UUID.randomUUID()))
+                .isFalse();
+        assertThat(saga.blockAnnihilate(GAME_ID, ERA, coordinate.eventId(), coordinate.outcomeId()))
+                .isTrue();
+        assertThat(saga.blockAnnihilate(GAME_ID, ERA, coordinate.eventId(), coordinate.outcomeId()))
+                .isFalse();
+
+        assertThat(chains.findById(chainId).pendingLink()).isNotNull();
+        published(ChainProtectionConsumedEvent.class);
+        publishedNever(ChainLinkInvalidatedEvent.class);
+        saga.resolvePendingLink(GAME_ID, ERA, coordinate.eventId(), coordinate.outcomeId(), Set.of());
+        assertThat(chains.findById(chainId).length()).isEqualTo(3);
+    }
+
+    @Test
+    void erasedPendingOutcomeClearsImmediatelyWhenChainConflictIsOff() {
+        chainConflict = false;
+        var chainId = openChainWithConfirmedLinks(2);
+        var coordinate = stubValidCoordinate();
+        saga.playThread(GAME_ID, ERA, PLAYER_ID, coordinate.eventId(), coordinate.outcomeId());
+
+        saga.annihilateOutcome(GAME_ID, ERA, coordinate.eventId(), coordinate.outcomeId());
+
+        var chain = chains.findById(chainId);
+        assertThat(chain.pendingLink()).isNull();
+        assertThat(chain.length()).isEqualTo(2);
+        assertThat(published(ChainLinkInvalidatedEvent.class).cause()).isEqualTo(InvalidationCause.OUTCOME_ANNIHILATED);
+        publishedNever(ChainBrokenEvent.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"CONFLICT_STANDS,OUTCOME_ANNIHILATED", "ABSORBS,ANNIHILATE_ABSORBED"})
+    void whenChainConflictIsOffArmedTapestryIsConsumedAndTheErasedLinkClears(
+            TapestryProtection mode, InvalidationCause cause) {
+        chainConflict = false;
+        protection = mode;
+        var chainId = openChainWithConfirmedLinks(2);
+        var target = stubValidCoordinate();
+        saga.playThread(GAME_ID, ERA, PLAYER_ID, target.eventId(), target.outcomeId());
+        saga.playTapestry(GAME_ID, ERA, PLAYER_ID);
+
+        assertThat(saga.blockAnnihilate(GAME_ID, ERA, target.eventId(), target.outcomeId()))
+                .isFalse();
+        saga.annihilateOutcome(GAME_ID, ERA, target.eventId(), target.outcomeId());
+
+        published(ChainProtectionConsumedEvent.class);
+        var invalidated = published(ChainLinkInvalidatedEvent.class);
+        assertThat(invalidated.cause()).isEqualTo(cause);
+        assertThat(invalidated.chainLength()).isEqualTo(2);
+        assertThat(chains.findById(chainId).pendingLink()).isNull();
+        publishedNever(ChainBrokenEvent.class);
+    }
 
     /** Stubs a current-era, unresolved outcome — the precondition every THREAD test needs to reach. */
     private Coordinate stubValidCoordinate() {
@@ -331,6 +406,7 @@ class WeaverChainSagaTest {
                 StubExecutionEntropy.unpredictable(),
                 () -> completionLength,
                 tapestry,
+                paradoxRules,
                 clock);
     }
 
@@ -564,7 +640,7 @@ class WeaverChainSagaTest {
 
     @Test
     void annihilate_protectedPendingLink_consumesProtectionAndClearsWithoutConfirming() {
-        tapestryAbsorbs = true;
+        protection = TapestryProtection.ABSORBS;
         var chainId = openChainWithConfirmedLinks(2);
         saga.playTapestry(GAME_ID, ERA, PLAYER_ID);
         published(ChainProtectionArmedEvent.class);
@@ -592,7 +668,7 @@ class WeaverChainSagaTest {
 
     @Test
     void annihilate_protectedPendingLink_weaverThreadsAgainInTheSameEra() {
-        tapestryAbsorbs = true;
+        protection = TapestryProtection.ABSORBS;
         var chainId = openChainWithConfirmedLinks(2);
         saga.playTapestry(GAME_ID, ERA, PLAYER_ID);
         var pendingEvent = UUID.randomUUID();
@@ -612,7 +688,7 @@ class WeaverChainSagaTest {
 
     @Test
     void annihilate_oldEraPendingLink_preservesNewEraProtection() {
-        tapestryAbsorbs = true;
+        protection = TapestryProtection.ABSORBS;
         var chainId = openChainWithConfirmedLinks(2);
         var pendingEvent = UUID.randomUUID();
         var pendingOutcome = UUID.randomUUID();
@@ -875,7 +951,7 @@ class WeaverChainSagaTest {
 
     @Test
     void reweave_tapestryArmed_stillProtectsReAimedLink() {
-        tapestryAbsorbs = true;
+        protection = TapestryProtection.ABSORBS;
         var chainId = openChainWithPendingLink(2, liveOutcome(ERA));
         saga.playTapestry(GAME_ID, ERA, PLAYER_ID);
         var target = liveOutcome(ERA);
@@ -1116,6 +1192,7 @@ class WeaverChainSagaTest {
                 StubExecutionEntropy.unpredictable(),
                 THREE_LINK_CHAINS,
                 tapestry,
+                paradoxRules,
                 clock);
         var coordinate = stubValidCoordinate();
 
@@ -1164,6 +1241,7 @@ class WeaverChainSagaTest {
                 StubExecutionEntropy.deterministicIdentities(),
                 THREE_LINK_CHAINS,
                 tapestry,
+                paradoxRules,
                 clock);
         var first = liveOutcome(1);
         saga.playThread(GAME_ID, 1, PLAYER_ID, first.eventId(), first.outcomeId());

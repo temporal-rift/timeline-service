@@ -342,7 +342,7 @@ class ParadoxResolutionSagaImpl {
         boolean stabilized = isStabilized(phase, affectedEventId, futureEvent);
         var freshParadoxes = stabilized
                 ? List.<DetectedParadox>of()
-                : ParadoxDetector.detect(futureEvent, activeChains, paradoxRules.fateContradiction());
+                : ParadoxDetector.detect(futureEvent, activeChains, paradoxRules);
 
         var persistingIds = reconcileFindings(
                 phase,

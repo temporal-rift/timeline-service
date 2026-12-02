@@ -1,5 +1,6 @@
 package io.github.temporalrift.timeline.application.command;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -20,12 +21,14 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
+import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
@@ -44,6 +47,7 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityBandRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
+import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
@@ -121,6 +125,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private static final Set<String> DIRECT_TRANSFER_TYPES = Set.of(CARD_TYPE_PUSH, CARD_TYPE_SWING);
 
     private final RoundActionBufferPort buffer;
+    private final ProcessedEventPort processedEvents;
     private final FutureEventRepository futureEvents;
     private final FutureEventEraIndexPort eraIndex;
     private final ScanEntitlementPort scanEntitlements;
@@ -135,6 +140,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     ReplayRoundActionsCommandHandler(
             RoundActionBufferPort buffer,
+            ProcessedEventPort processedEvents,
             FutureEventRepository futureEvents,
             FutureEventEraIndexPort eraIndex,
             ScanEntitlementPort scanEntitlements,
@@ -147,6 +153,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             WeaverChainSagaUseCase weaverChainSaga,
             Clock clock) {
         this.buffer = buffer;
+        this.processedEvents = processedEvents;
         this.futureEvents = futureEvents;
         this.eraIndex = eraIndex;
         this.scanEntitlements = scanEntitlements;
@@ -161,7 +168,13 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     }
 
     @Override
+    @Transactional
     public void replay(UUID gameId, int eraNumber, int roundNumber) {
+        var roundId =
+                UUID.nameUUIDFromBytes((gameId + "/" + eraNumber + "/" + roundNumber).getBytes(StandardCharsets.UTF_8));
+        if (!processedEvents.claim(roundId, "futureevent.round-replay")) {
+            return;
+        }
         var events = new ReplayEvents();
         var actions = buffer.findByRound(gameId, eraNumber, roundNumber);
         if (!actions.isEmpty()) {
@@ -190,7 +203,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                     sorted, cancelled, a -> isSpecial(a, SPECIAL_ACTION_MOMENTUM), a -> applyMomentumBonus(a, events));
         }
         applyTier(sorted, cancelled, a -> isSpecial(a, "SEAL"), a -> applySeal(a, events));
-        // Armed before ANNIHILATE so a same-round Annihilate on the pending outcome is absorbed.
+        // A same-round Tapestry must already be armed when Annihilate reaches the pending outcome.
         applyTier(
                 sorted,
                 cancelled,
@@ -216,17 +229,19 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var corruptTargets = resolveCorruptTargets(sorted, cancelled);
         var amplifyMultipliers = resolveAmplifyMultipliers(sorted, eligibleActionByPlayer, cancelled);
         var redirectedActions = resolveRedirectedActions(sorted, eligibleActionByPlayer, cancelled);
-        var mimicCorrelations = resolveMimicTargets(sorted, cancelled);
+        // A submitted transfer can match a Mimic on a stalled event, whose weights stay locked.
+        var mimics = resolveMimicTargets(submitted, cancelled);
         // Defensive, not just relying on the producer-side invariant that RALLY is only ever buffered into
         // round 1 — even if a RALLY entry somehow reached another round's buffer, it would not be consulted.
         var rallyDeclaredOutcomes = roundNumber == 1 ? resolveRallyDeclaredOutcomes(sorted, cancelled) : Set.<UUID>of();
 
         var effectsByEvent = new LinkedHashMap<UUID, List<RoundEffect>>();
-        for (var correlated : mimicCorrelations.values()) {
-            effectsByEvent
-                    .computeIfAbsent(correlated.targetEventId(), _ -> new ArrayList<>())
-                    .add(mimicEffect(correlated, rallyDeclaredOutcomes));
-        }
+        mimics.forEach((mimic, transfer) -> transfer.filter(_ -> events.find(mimic.targetEventId())
+                        .filter(event -> !event.stalled())
+                        .isPresent())
+                .ifPresent(correlated -> effectsByEvent
+                        .computeIfAbsent(mimic.targetEventId(), _ -> new ArrayList<>())
+                        .add(mimicEffect(mimic, correlated, rallyDeclaredOutcomes))));
         for (var thread : acceptedThreads) {
             var effect = threadEffect(thread, rallyDeclaredOutcomes);
             if (effect.isEmpty()) {
@@ -264,6 +279,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
         publishCorruptConfirmations(
                 gameId, eraNumber, roundNumber, byEnvelopeId, corruptTargets, tookEffectEnvelopeIds);
+        publishMimicResults(gameId, eraNumber, roundNumber, mimics, tookEffectEnvelopeIds);
 
         validateSums(gameId, eraNumber, touchedEventIds, events);
 
@@ -499,33 +515,36 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 .filter(a -> isSpecial(a, SPECIAL_ACTION_ANNIHILATE) && !cancelled.contains(a.envelopeEventId()))
                 .toList();
         // Read before any of this round's Annihilates apply, so neither value depends on submission order.
-        var resolutions = new ArrayList<AnnihilationResolved>();
+        var resolutions = new LinkedHashMap<BufferedAction, AnnihilationResolved>();
         for (var a : live) {
             if (a.targetOutcomeId() != null) {
                 events.find(a.targetEventId())
-                        .ifPresent(futureEvent -> resolutions.add(new AnnihilationResolved(
-                                gameId,
-                                eraNumber,
-                                roundNumber,
-                                a.playerId(),
-                                a.targetEventId(),
-                                a.targetOutcomeId(),
-                                futureEvent.isEligible(a.targetOutcomeId()),
-                                futureEvent.isLeadingEligible(a.targetOutcomeId()))));
+                        .ifPresent(futureEvent -> resolutions.put(
+                                a,
+                                snapshotAnnihilation(
+                                        gameId,
+                                        eraNumber,
+                                        roundNumber,
+                                        a,
+                                        futureEvent,
+                                        futureEvent.isEligible(a.targetOutcomeId())
+                                                && weaverChainSaga.blockAnnihilate(
+                                                        gameId, eraNumber, a.targetEventId(), a.targetOutcomeId()))));
             }
         }
         // Each event's Annihilates are judged by their combined erasure, so submission order never decides which one
         // applies; when it cannot stay within the probability bounds, all of them are rejected privately (no fact
         // appended, Weaver saga not notified, nothing spent) and keep their pre-read resolution unpublished.
-        var rejectedKeys = new HashSet<AnnihilationKey>();
-        live.stream()
-                .filter(a -> a.targetOutcomeId() != null)
+        var rejectedActions = new HashSet<BufferedAction>();
+        resolutions.keySet().stream()
+                .filter(a -> !resolutions.get(a).blockedByChainProtection())
                 .collect(Collectors.groupingBy(BufferedAction::targetEventId, LinkedHashMap::new, Collectors.toList()))
                 .forEach((eventId, actions) -> events.find(eventId)
-                        .ifPresent(futureEvent -> rejectedKeys.addAll(
+                        .ifPresent(futureEvent -> rejectedActions.addAll(
                                 annihilateTogether(gameId, eraNumber, roundNumber, eventId, futureEvent, actions))));
-        resolutions.stream()
-                .filter(resolution -> rejectedKeys.stream().noneMatch(key -> key.matches(resolution)))
+        resolutions.entrySet().stream()
+                .filter(entry -> !rejectedActions.contains(entry.getKey()))
+                .map(Map.Entry::getValue)
                 .forEach(resolution -> publisher.publish(TimelineEventEnvelope.create(
                         resolution.targetEventId(),
                         FUTURE_EVENT_AGGREGATE_TYPE,
@@ -535,12 +554,26 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                         clock)));
     }
 
+    private static AnnihilationResolved snapshotAnnihilation(
+            UUID gameId, int eraNumber, int roundNumber, BufferedAction action, FutureEvent event, boolean blocked) {
+        return new AnnihilationResolved(
+                gameId,
+                eraNumber,
+                roundNumber,
+                action.playerId(),
+                action.targetEventId(),
+                action.targetOutcomeId(),
+                !blocked && event.isEligible(action.targetOutcomeId()),
+                event.isLeadingEligible(action.targetOutcomeId()),
+                blocked);
+    }
+
     /**
      * Applies one event's live Annihilates as a single combined erasure and returns the keys it rejected. With the
      * written-outcome rule on, the erased weight goes to the event's written outcome first; acceptance is the same
      * either way.
      */
-    private List<AnnihilationKey> annihilateTogether(
+    private List<BufferedAction> annihilateTogether(
             UUID gameId,
             int eraNumber,
             int roundNumber,
@@ -563,9 +596,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 : ErasureRedistribution.proportional();
         if (!futureEvent.canAnnihilate(targets, floor, ceiling, redistribution)) {
             fresh.forEach(a -> publishAnnihilateRejected(gameId, eraNumber, a));
-            return fresh.stream()
-                    .map(a -> new AnnihilationKey(a.playerId(), a.targetEventId(), a.targetOutcomeId()))
-                    .toList();
+            return fresh;
         }
         futureEvents.append(eventId, futureEvent.annihilateOutcomes(targets, floor, ceiling, redistribution));
         targets.forEach(outcomeId -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, eventId, outcomeId));
@@ -652,26 +683,27 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     }
 
     /**
-     * Maps each {@code MIMIC}'s {@code envelopeEventId} to the same-round inward transfer ({@code PUSH} targeting,
+     * Maps each live {@code MIMIC} to the same-round inward transfer ({@code PUSH} targeting,
      * or {@code SWING} destined for, the named outcome of the same {@code FutureEvent}) played by a different
      * player. Among several, the strongest base magnitude is copied — never the earliest, so submission timing
      * cannot decide whose card is mimicked, and never a card moving away from the named outcome. A {@code MIMIC}
      * with no matching inward transfer in that round has no effect.
      */
-    private Map<UUID, BufferedAction> resolveMimicTargets(List<BufferedAction> sorted, Set<UUID> cancelled) {
-        var correlations = new LinkedHashMap<UUID, BufferedAction>();
+    private Map<BufferedAction, Optional<BufferedAction>> resolveMimicTargets(
+            List<BufferedAction> sorted, Set<UUID> cancelled) {
+        var correlations = new LinkedHashMap<BufferedAction, Optional<BufferedAction>>();
         for (var mimic : sorted) {
             if (!isSpecial(mimic, SPECIAL_ACTION_MIMIC) || cancelled.contains(mimic.envelopeEventId())) {
                 continue;
             }
-            sorted.stream()
+            var transfer = sorted.stream()
                     .filter(c -> !cancelled.contains(c.envelopeEventId()))
                     .filter(c -> c.kind() == ActionKind.CARD_PLAYED && DIRECT_TRANSFER_TYPES.contains(c.cardType()))
                     .filter(c -> !Objects.equals(c.playerId(), mimic.playerId()))
                     .filter(c -> Objects.equals(c.targetEventId(), mimic.targetEventId()))
                     .filter(c -> Objects.equals(c.targetOutcomeId(), mimic.targetOutcomeId()))
-                    .min(strongestMimicCandidateFirst())
-                    .ifPresent(correlated -> correlations.put(mimic.envelopeEventId(), correlated));
+                    .min(strongestMimicCandidateFirst());
+            correlations.put(mimic, transfer);
         }
         return correlations;
     }
@@ -689,12 +721,12 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * {@code CORRUPT}. A copy landing on a Rally-declared outcome is boosted identically to an ordinary card because
      * Rally and Momentum share the same direct-transfer eligibility.
      */
-    private RoundEffect mimicEffect(BufferedAction correlated, Set<UUID> rallyDeclaredOutcomes) {
+    private RoundEffect mimicEffect(BufferedAction mimic, BufferedAction correlated, Set<UUID> rallyDeclaredOutcomes) {
         var kind = ShiftKind.valueOf(correlated.cardType());
         int magnitude = rallyAdjustedMagnitude(
                 rallyDeclaredOutcomes, kind, correlated.targetOutcomeId(), baseMagnitude(kind, correlated.grade()));
         return new RoundEffect(
-                null,
+                mimic.envelopeEventId(),
                 new SimultaneousShift(
                         toProbabilityShift(kind, correlated.sourceOutcomeId(), correlated.targetOutcomeId()),
                         magnitude));
@@ -973,6 +1005,38 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         });
     }
 
+    private void publishMimicResults(
+            UUID gameId,
+            int eraNumber,
+            int roundNumber,
+            Map<BufferedAction, Optional<BufferedAction>> mimics,
+            Set<UUID> tookEffectEnvelopeIds) {
+        // Game-service accepts one action per player per round. Keep the fact unique even if input repeats.
+        var reportedPlayers = new HashSet<UUID>();
+        mimics.forEach((mimic, transfer) -> {
+            if (mimic.targetEventId() == null
+                    || mimic.targetOutcomeId() == null
+                    || !reportedPlayers.add(mimic.playerId())) {
+                return;
+            }
+            publisher.publish(TimelineEventEnvelope.create(
+                    mimic.targetEventId(),
+                    FUTURE_EVENT_AGGREGATE_TYPE,
+                    gameId,
+                    TimelineEventEnvelope.SCHEMA_VERSION_V1,
+                    new MimicCopyResolved(
+                            gameId,
+                            eraNumber,
+                            roundNumber,
+                            mimic.playerId(),
+                            mimic.targetEventId(),
+                            mimic.targetOutcomeId(),
+                            transfer.isPresent(),
+                            tookEffectEnvelopeIds.contains(mimic.envelopeEventId())),
+                    clock));
+        });
+    }
+
     private void validateSums(UUID gameId, int eraNumber, Set<UUID> touchedEventIds, ReplayEvents events) {
         for (var eventId : touchedEventIds) {
             var futureEvent = events.get(eventId);
@@ -1044,15 +1108,6 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     private record CorruptCorrelation(UUID corruptingPlayerId) {}
 
-    /** Identifies one rejected ANNIHILATE so its pre-read resolution stays unpublished. */
-    private record AnnihilationKey(UUID playerId, UUID targetEventId, UUID targetOutcomeId) {
-        boolean matches(AnnihilationResolved resolution) {
-            return Objects.equals(playerId, resolution.annihilatingPlayerId())
-                    && Objects.equals(targetEventId, resolution.targetEventId())
-                    && Objects.equals(targetOutcomeId, resolution.targetOutcomeId());
-        }
-    }
-
-    /** One effect of the simultaneous tier; {@code envelopeEventId} is {@code null} for a MIMIC copy. */
+    /** One effect of the simultaneous tier, with a submission ID when its result feeds an action fact. */
     private record RoundEffect(UUID envelopeEventId, SimultaneousShift shift) {}
 }
