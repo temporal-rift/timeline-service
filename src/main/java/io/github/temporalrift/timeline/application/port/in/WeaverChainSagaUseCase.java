@@ -1,5 +1,6 @@
 package io.github.temporalrift.timeline.application.port.in;
 
+import java.util.Set;
 import java.util.UUID;
 
 /** Driving port for the cross-era Weaver chain saga. */
@@ -26,10 +27,12 @@ public interface WeaverChainSagaUseCase {
 
     /**
      * Confirms or clears the game's pending chain link once its event draws a winner — the only path that
-     * confirms a link: confirmed when {@code winningOutcomeId} matches the pending link's outcome, cleared (no
-     * penalty) otherwise.
+     * confirms a link: confirmed when {@code winningOutcomeId} matches the pending link's outcome. Otherwise the
+     * link clears: as a cleared Chain Conflict when its outcome is among {@code annihilatedOutcomeIds}, which no
+     * opponent-erased link is penalized for, or as a lost draw when it is not.
      */
-    void resolvePendingLink(UUID gameId, int eraNumber, UUID eventId, UUID winningOutcomeId);
+    void resolvePendingLink(
+            UUID gameId, int eraNumber, UUID eventId, UUID winningOutcomeId, Set<UUID> annihilatedOutcomeIds);
 
     /**
      * Expires the matching pending link when its event ends {@code eraNumber} without a winner — it Stalls or

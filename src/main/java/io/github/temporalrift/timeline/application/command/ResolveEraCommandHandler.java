@@ -147,7 +147,12 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
         var detected = ParadoxDetector.detect(futureEvent, activeChains, paradoxRules.fateContradiction());
         if (detected.isEmpty()) {
             var outcomeApplied = resolveOne(futureEvent, gameId, eraNumber);
-            weaverChainSaga.resolvePendingLink(gameId, eraNumber, futureEvent.id(), outcomeApplied.winningOutcomeId());
+            weaverChainSaga.resolvePendingLink(
+                    gameId,
+                    eraNumber,
+                    futureEvent.id(),
+                    outcomeApplied.winningOutcomeId(),
+                    futureEvent.annihilatedOutcomeIds());
             accumulator.resolutions().add(outcomeApplied);
             accumulator
                     .terminalResolutions()

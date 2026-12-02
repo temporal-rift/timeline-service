@@ -360,7 +360,11 @@ class ParadoxResolutionSagaImpl {
                             EntropyCoordinate.none().era(phase.eraNumber()).subject(affectedEventId)));
             futureEvents.append(affectedEventId, outcomeApplied);
             weaverChainSaga.resolvePendingLink(
-                    phase.gameId(), phase.eraNumber(), affectedEventId, outcomeApplied.winningOutcomeId());
+                    phase.gameId(),
+                    phase.eraNumber(),
+                    affectedEventId,
+                    outcomeApplied.winningOutcomeId(),
+                    futureEvent.annihilatedOutcomeIds());
             publisher.publish(TimelineEventEnvelope.create(
                     affectedEventId,
                     FUTURE_EVENT_AGGREGATE_TYPE,

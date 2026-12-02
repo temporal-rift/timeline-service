@@ -2,6 +2,7 @@ package io.github.temporalrift.timeline.application.saga;
 
 import java.time.Clock;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -448,14 +449,25 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
 
     @Override
     @Transactional
-    public void resolvePendingLink(UUID gameId, int eraNumber, UUID eventId, UUID winningOutcomeId) {
+    public void resolvePendingLink(
+            UUID gameId, int eraNumber, UUID eventId, UUID winningOutcomeId, Set<UUID> annihilatedOutcomeIds) {
         for (var saga : sagas.findOpenByGame(gameId)) {
-            resolvePendingLinkForSaga(saga, gameId, eraNumber, eventId, winningOutcomeId);
+            resolvePendingLinkForSaga(saga, gameId, eraNumber, eventId, winningOutcomeId, annihilatedOutcomeIds);
         }
     }
 
+    /**
+     * A link whose outcome was annihilated did not lose the draw: its Chain Conflict was cleared, so it clears as
+     * {@code CHAIN_CONFLICT_CLEARED}, like a protected link whose conflict cascaded. Only a link whose outcome stayed
+     * eligible and lost clears as {@code RESOLVED_DIFFERENTLY}.
+     */
     private void resolvePendingLinkForSaga(
-            WeaverChainSagaState saga, UUID gameId, int eraNumber, UUID eventId, UUID winningOutcomeId) {
+            WeaverChainSagaState saga,
+            UUID gameId,
+            int eraNumber,
+            UUID eventId,
+            UUID winningOutcomeId,
+            Set<UUID> annihilatedOutcomeIds) {
         var chain = chains.findById(saga.chainId());
         var pending = chain.pendingLink();
         if (pending == null || !pending.eventId().equals(eventId)) {
@@ -469,6 +481,8 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
         }
         if (pending.outcomeId().equals(winningOutcomeId)) {
             confirmPendingLink(gameId, saga);
+        } else if (annihilatedOutcomeIds.contains(pending.outcomeId())) {
+            clearPendingLink(gameId, eraNumber, saga, chain, InvalidationCause.CHAIN_CONFLICT_CLEARED);
         } else {
             clearPendingLink(gameId, eraNumber, saga, chain, InvalidationCause.RESOLVED_DIFFERENTLY);
         }
