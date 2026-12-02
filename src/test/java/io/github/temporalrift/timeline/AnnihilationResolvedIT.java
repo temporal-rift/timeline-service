@@ -61,8 +61,10 @@ class AnnihilationResolvedIT {
                 .findFirst()
                 .orElseThrow()
                 .payload();
-        assertThat(resolution).containsEntry("erased", true).containsEntry("wasLeading", true);
-        assertThat(resolution).doesNotContainKey("blockedByChainProtection");
+        assertThat(resolution)
+                .containsEntry("erased", true)
+                .containsEntry("wasLeading", true)
+                .doesNotContainKey("blockedByChainProtection");
         assertThat(resolution.get("targetOutcomeId")).hasToString(leaderId.toString());
     }
 }
