@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.random.RandomGenerator;
 
@@ -383,7 +384,8 @@ class ParadoxResolutionSagaImplTest {
         assertThat(applied.winningOutcomeId()).isNotEqualTo(pendingOutcomeId);
         then(weaverChainSaga)
                 .should()
-                .resolvePendingLink(GAME_ID, ERA_NUMBER, affectedEventId, applied.winningOutcomeId());
+                .resolvePendingLink(
+                        GAME_ID, ERA_NUMBER, affectedEventId, applied.winningOutcomeId(), Set.of(pendingOutcomeId));
     }
 
     @Test
@@ -1129,7 +1131,9 @@ class ParadoxResolutionSagaImplTest {
         assertThat(barrier.terminalResolutions())
                 .containsExactly(new TerminalResolution(
                         affectedEventId, 0, TerminalResolution.TerminalState.OUTCOME_APPLIED, expectedWinnerId));
-        then(weaverChainSaga).should().resolvePendingLink(GAME_ID, ERA_NUMBER, affectedEventId, expectedWinnerId);
+        then(weaverChainSaga)
+                .should()
+                .resolvePendingLink(GAME_ID, ERA_NUMBER, affectedEventId, expectedWinnerId, Set.of());
         then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
     }
 
@@ -1260,7 +1264,9 @@ class ParadoxResolutionSagaImplTest {
 
         saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, submission);
 
-        then(weaverChainSaga).should().resolvePendingLink(GAME_ID, ERA_NUMBER, affectedEventId, pendingOutcomeId);
+        then(weaverChainSaga)
+                .should()
+                .resolvePendingLink(GAME_ID, ERA_NUMBER, affectedEventId, pendingOutcomeId, Set.of());
         then(weaverChainSaga).should(never()).breakChainOnCascadedParadox(any(), anyInt(), any(), any(), any());
         assertThat(((OutcomeApplied) publishedPayloads(3).get(1)).winningOutcomeId())
                 .isEqualTo(pendingOutcomeId);

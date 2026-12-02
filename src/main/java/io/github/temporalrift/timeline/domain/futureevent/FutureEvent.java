@@ -858,6 +858,14 @@ public final class FutureEvent {
         return outcomes.stream().anyMatch(o -> o.outcomeId().equals(outcomeId) && o.annihilated());
     }
 
+    /** The ids of this event's outcomes annihilated this era. */
+    public Set<UUID> annihilatedOutcomeIds() {
+        return outcomes.stream()
+                .filter(Outcome::annihilated)
+                .map(Outcome::outcomeId)
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
     /** True when {@code outcomeId} is eligible and no eligible outcome has a higher probability; a tie leads. */
     public boolean isLeadingEligible(UUID outcomeId) {
         if (!isEligible(outcomeId)) {

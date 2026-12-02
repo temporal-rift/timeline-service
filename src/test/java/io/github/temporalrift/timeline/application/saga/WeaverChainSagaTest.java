@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -263,7 +264,7 @@ class WeaverChainSagaTest {
         var chainId = openChainWithPendingLink();
         var pending = chains.findById(chainId).pendingLink();
 
-        saga.resolvePendingLink(GAME_ID, ERA, pending.eventId(), pending.outcomeId());
+        saga.resolvePendingLink(GAME_ID, ERA, pending.eventId(), pending.outcomeId(), Set.of());
 
         var chain = chains.findById(chainId);
         assertThat(chain.length()).isEqualTo(1);
@@ -281,7 +282,7 @@ class WeaverChainSagaTest {
         var pendingOutcome = UUID.randomUUID();
         chains.append(chainId, new ChainLinkThreaded(chainId, pendingEvent, pendingOutcome, ERA));
 
-        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, pendingOutcome);
+        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, pendingOutcome, Set.of());
 
         assertThat(chains.findById(chainId).length()).isEqualTo(3);
         published(ChainCompletedEvent.class);
@@ -296,7 +297,7 @@ class WeaverChainSagaTest {
         var pendingOutcome = UUID.randomUUID();
         chains.append(chainId, new ChainLinkThreaded(chainId, pendingEvent, pendingOutcome, ERA));
 
-        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, pendingOutcome);
+        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, pendingOutcome, Set.of());
 
         assertThat(chains.findById(chainId).length()).isEqualTo(3);
         assertThat(chains.findById(chainId).status()).isEqualTo(ChainStatus.ACTIVE);
@@ -313,7 +314,7 @@ class WeaverChainSagaTest {
         var pendingOutcome = UUID.randomUUID();
         chains.append(chainId, new ChainLinkThreaded(chainId, pendingEvent, pendingOutcome, ERA));
 
-        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, pendingOutcome);
+        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, pendingOutcome, Set.of());
 
         assertThat(chains.findById(chainId).length()).isEqualTo(4);
         assertThat(published(ChainCompletedEvent.class).links()).hasSize(4);
@@ -338,7 +339,7 @@ class WeaverChainSagaTest {
         var chainId = openChainWithPendingLink();
         var pending = chains.findById(chainId).pendingLink();
 
-        saga.resolvePendingLink(GAME_ID, ERA, pending.eventId(), UUID.randomUUID());
+        saga.resolvePendingLink(GAME_ID, ERA, pending.eventId(), UUID.randomUUID(), Set.of());
 
         var chain = chains.findById(chainId);
         assertThat(chain.length()).isZero();
@@ -349,10 +350,40 @@ class WeaverChainSagaTest {
     }
 
     @Test
+    void resolvePendingLink_annihilatedLinkAfterClearedConflict_clearsAsClearedConflict() {
+        var chainId = openChainWithConfirmedLinks(1);
+        var pendingEvent = UUID.randomUUID();
+        var pendingOutcome = UUID.randomUUID();
+        chains.append(chainId, new ChainLinkThreaded(chainId, pendingEvent, pendingOutcome, ERA));
+
+        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, UUID.randomUUID(), Set.of(pendingOutcome));
+
+        var chain = chains.findById(chainId);
+        assertThat(chain.length()).isEqualTo(1);
+        assertThat(chain.pendingLink()).isNull();
+        var invalidated = published(ChainLinkInvalidatedEvent.class);
+        assertThat(invalidated.invalidatedOutcomeId()).isEqualTo(pendingOutcome);
+        assertThat(invalidated.cause()).isEqualTo(InvalidationCause.CHAIN_CONFLICT_CLEARED);
+        assertThat(invalidated.chainLength()).isEqualTo(1);
+        publishedNever(ChainBrokenEvent.class);
+    }
+
+    @Test
+    void resolvePendingLink_otherOutcomeAnnihilated_lostDrawStillClearsAsResolvedDifferently() {
+        var chainId = openChainWithPendingLink();
+        var pending = chains.findById(chainId).pendingLink();
+
+        saga.resolvePendingLink(GAME_ID, ERA, pending.eventId(), UUID.randomUUID(), Set.of(UUID.randomUUID()));
+
+        assertThat(published(ChainLinkInvalidatedEvent.class).cause())
+                .isEqualTo(InvalidationCause.RESOLVED_DIFFERENTLY);
+    }
+
+    @Test
     void resolvePendingLink_noMatchingPending_noOp() {
         openChainWithConfirmedLinks(1);
 
-        saga.resolvePendingLink(GAME_ID, ERA, UUID.randomUUID(), UUID.randomUUID());
+        saga.resolvePendingLink(GAME_ID, ERA, UUID.randomUUID(), UUID.randomUUID(), Set.of());
 
         then(publisher).shouldHaveNoInteractions();
     }
@@ -394,10 +425,10 @@ class WeaverChainSagaTest {
 
         chains.append(chainId, new ChainLinkThreaded(chainId, pending.eventId(), pending.outcomeId(), ERA + 1));
         saga.expireWinnerlessPendingLink(GAME_ID, ERA, pending.eventId());
-        saga.resolvePendingLink(GAME_ID, ERA, pending.eventId(), pending.outcomeId());
+        saga.resolvePendingLink(GAME_ID, ERA, pending.eventId(), pending.outcomeId(), Set.of());
         saga.breakChainOnCascadedParadox(GAME_ID, ERA, pending.eventId(), pending.outcomeId(), UUID.randomUUID());
         assertThat(chains.findById(chainId).pendingLink().eraNumber()).isEqualTo(ERA + 1);
-        saga.resolvePendingLink(GAME_ID, ERA + 1, pending.eventId(), pending.outcomeId());
+        saga.resolvePendingLink(GAME_ID, ERA + 1, pending.eventId(), pending.outcomeId(), Set.of());
 
         assertThat(chains.findById(chainId).links())
                 .singleElement()
@@ -428,7 +459,7 @@ class WeaverChainSagaTest {
         var chainId = openChainWithPendingLink();
         var pending = chains.findById(chainId).pendingLink();
 
-        saga.resolvePendingLink(GAME_ID, ERA + 1, pending.eventId(), pending.outcomeId());
+        saga.resolvePendingLink(GAME_ID, ERA + 1, pending.eventId(), pending.outcomeId(), Set.of());
 
         assertThat(chains.findById(chainId).pendingLink()).isNull();
         assertThat(chains.findById(chainId).length()).isZero();
@@ -475,6 +506,27 @@ class WeaverChainSagaTest {
                 .isEqualTo(pendingOutcome);
         publishedNever(ChainBrokenEvent.class);
         assertThat(sagas.findByChainId(chainId).orElseThrow().status()).isEqualTo(WeaverChainSagaStatus.OPEN);
+    }
+
+    @Test
+    void resolvePendingLink_protectedLinkWhoseConflictWasCleared_clearsAsClearedConflict() {
+        var chainId = openChainWithConfirmedLinks(2);
+        saga.playTapestry(GAME_ID, ERA, PLAYER_ID);
+        var pendingEvent = UUID.randomUUID();
+        var pendingOutcome = UUID.randomUUID();
+        chains.append(chainId, new ChainLinkThreaded(chainId, pendingEvent, pendingOutcome, ERA));
+        saga.annihilateOutcome(GAME_ID, ERA, pendingEvent, pendingOutcome);
+
+        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, UUID.randomUUID(), Set.of(pendingOutcome));
+
+        var chain = chains.findById(chainId);
+        assertThat(chain.status()).isEqualTo(ChainStatus.ACTIVE);
+        assertThat(chain.length()).isEqualTo(2);
+        assertThat(chain.pendingLink()).isNull();
+        var invalidated = published(ChainLinkInvalidatedEvent.class);
+        assertThat(invalidated.cause()).isEqualTo(InvalidationCause.CHAIN_CONFLICT_CLEARED);
+        assertThat(invalidated.chainLength()).isEqualTo(2);
+        publishedNever(ChainBrokenEvent.class);
     }
 
     @Test
@@ -686,7 +738,7 @@ class WeaverChainSagaTest {
         var pendingOutcome = UUID.randomUUID();
         chains.append(chainId, chains.findById(chainId).threadPendingLink(pendingEvent, pendingOutcome, ERA));
 
-        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, pendingOutcome);
+        saga.resolvePendingLink(GAME_ID, ERA, pendingEvent, pendingOutcome, Set.of());
         saga.playThread(GAME_ID, ERA + 1, PLAYER_ID, UUID.randomUUID(), UUID.randomUUID());
 
         assertThat(sagas.findByChainId(chainId).orElseThrow().status()).isEqualTo(WeaverChainSagaStatus.COMPLETED);
@@ -753,7 +805,7 @@ class WeaverChainSagaTest {
         var target = liveOutcome(ERA);
         saga.playReweave(GAME_ID, ERA, PLAYER_ID, target.eventId(), target.outcomeId());
 
-        saga.resolvePendingLink(GAME_ID, ERA, target.eventId(), target.outcomeId());
+        saga.resolvePendingLink(GAME_ID, ERA, target.eventId(), target.outcomeId(), Set.of());
 
         assertThat(chains.findById(chainId).length()).isEqualTo(2);
         assertThat(published(ChainLinkAddedEvent.class).linkedEventId()).isEqualTo(target.eventId());
@@ -765,7 +817,7 @@ class WeaverChainSagaTest {
         var target = liveOutcome(ERA);
         saga.playReweave(GAME_ID, ERA, PLAYER_ID, target.eventId(), target.outcomeId());
 
-        saga.resolvePendingLink(GAME_ID, ERA, target.eventId(), UUID.randomUUID());
+        saga.resolvePendingLink(GAME_ID, ERA, target.eventId(), UUID.randomUUID(), Set.of());
 
         assertThat(chains.findById(chainId).length()).isEqualTo(1);
         assertThat(chains.findById(chainId).pendingLink()).isNull();
@@ -783,7 +835,7 @@ class WeaverChainSagaTest {
         assertThat(sagas.findByChainId(chainId).orElseThrow().status()).isEqualTo(WeaverChainSagaStatus.OPEN);
         publishedNever(ChainCompletedEvent.class);
 
-        saga.resolvePendingLink(GAME_ID, ERA, target.eventId(), target.outcomeId());
+        saga.resolvePendingLink(GAME_ID, ERA, target.eventId(), target.outcomeId(), Set.of());
 
         assertThat(chains.findById(chainId).status()).isEqualTo(ChainStatus.COMPLETED);
         assertThat(sagas.findByChainId(chainId).orElseThrow().status()).isEqualTo(WeaverChainSagaStatus.COMPLETED);
@@ -799,7 +851,7 @@ class WeaverChainSagaTest {
             var reAimed = liveOutcome(era);
             saga.playThread(GAME_ID, era, PLAYER_ID, threaded.eventId(), threaded.outcomeId());
             saga.playReweave(GAME_ID, era, PLAYER_ID, reAimed.eventId(), reAimed.outcomeId());
-            saga.resolvePendingLink(GAME_ID, era, reAimed.eventId(), UUID.randomUUID());
+            saga.resolvePendingLink(GAME_ID, era, reAimed.eventId(), UUID.randomUUID(), Set.of());
         }
 
         var state = sagas.findOpenByGameAndPlayer(GAME_ID, PLAYER_ID).orElseThrow();
@@ -954,7 +1006,7 @@ class WeaverChainSagaTest {
         var chainId = openChainWithPendingLink(0, liveOutcome(ERA));
         var first = liveOutcome(ERA);
         saga.playReweave(GAME_ID, ERA, PLAYER_ID, first.eventId(), first.outcomeId());
-        saga.resolvePendingLink(GAME_ID, ERA, first.eventId(), first.outcomeId());
+        saga.resolvePendingLink(GAME_ID, ERA, first.eventId(), first.outcomeId(), Set.of());
         var next = liveOutcome(ERA + 1);
         chains.append(chainId, chains.findById(chainId).threadPendingLink(next.eventId(), next.outcomeId(), ERA + 1));
         var second = liveOutcome(ERA + 1);
@@ -1086,7 +1138,7 @@ class WeaverChainSagaTest {
         for (var era : restartedEras) {
             var prediction = liveOutcome(era);
             saga.playThread(GAME_ID, era, PLAYER_ID, prediction.eventId(), prediction.outcomeId());
-            saga.resolvePendingLink(GAME_ID, era, prediction.eventId(), prediction.outcomeId());
+            saga.resolvePendingLink(GAME_ID, era, prediction.eventId(), prediction.outcomeId(), Set.of());
         }
 
         assertThat(chains.findById(brokenChainId).status()).isEqualTo(ChainStatus.BROKEN);
