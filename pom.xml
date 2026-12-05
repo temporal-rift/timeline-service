@@ -6,7 +6,7 @@
     <parent>
         <groupId>io.github.temporal-rift</groupId>
         <artifactId>temporal-rift-bom</artifactId>
-        <version>2.2.2</version>
+        <version>2.2.3</version>
         <relativePath/>
     </parent>
 
@@ -55,7 +55,7 @@
         <sonar.coverage.exclusions>**/generated-sources/**/*</sonar.coverage.exclusions>
 
         <timeline-event.version>7.8.0</timeline-event.version>
-        <session-event.version>7.5.0</session-event.version>
+        <session-event.version>8.0.0</session-event.version>
         <action-event.version>9.7.0</action-event.version>
         <chains-api.version>2.0.0</chains-api.version>
         <simulation-control-api.version>2.3.0</simulation-control-api.version>
