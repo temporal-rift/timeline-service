@@ -46,9 +46,6 @@
       <!-- Scalar player-targeting cards and specials -->
       <column name="target_player_id" type="UUID"/>
       <column name="target_player_ids" type="JSONB"/>
-      <column name="occurred_at" type="TIMESTAMP WITH TIME ZONE">
-        <constraints nullable="false"/>
-      </column>
       <column name="envelope_event_id" type="UUID">
         <constraints nullable="false"/>
       </column>
