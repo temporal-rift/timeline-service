@@ -124,13 +124,19 @@ class EventsDrawnGameEventHandlerTest {
                 List.of(
                         new EventsDrawnFutureEvent(
                                 futureEventId1,
+                                null,
+                                null,
+                                null,
                                 "first",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), "a", 50)),
+                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "a", 50)),
                                 CarryOverState.FRESH),
                         new EventsDrawnFutureEvent(
                                 futureEventId2,
+                                null,
+                                null,
+                                null,
                                 "second",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), "b", 100)),
+                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "b", 100)),
                                 CarryOverState.FRESH)));
         given(processedEvents.claim(eventId, CONSUMER)).willReturn(true);
 
@@ -174,18 +180,27 @@ class EventsDrawnGameEventHandlerTest {
                 List.of(
                         new EventsDrawnFutureEvent(
                                 carriedOverEventId,
+                                null,
+                                null,
+                                null,
                                 "carried",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), "a", 100)),
+                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "a", 100)),
                                 CarryOverState.CASCADED),
                         new EventsDrawnFutureEvent(
                                 freshEventId,
+                                null,
+                                null,
+                                null,
                                 "fresh",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), "b", 100)),
+                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "b", 100)),
                                 CarryOverState.FRESH),
                         new EventsDrawnFutureEvent(
                                 stalledEventId,
+                                null,
+                                null,
+                                null,
                                 "stalled",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), "c", 100)),
+                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "c", 100)),
                                 CarryOverState.STALLED)));
 
         consumer.handle(KafkaTestMessages.withHeaders(payload, eventId, EVENT_TYPE, 1));
@@ -230,11 +245,14 @@ class EventsDrawnGameEventHandlerTest {
                 eraNumber,
                 List.of(new EventsDrawnFutureEvent(
                         carriedOverEventId,
+                        null,
+                        null,
+                        null,
                         "carried",
                         List.of(
-                                new EventsDrawnOutcome(erasedOutcomeId, "a", 40),
-                                new EventsDrawnOutcome(otherOutcomeId, "b", 35),
-                                new EventsDrawnOutcome(thirdOutcomeId, "c", 25)),
+                                new EventsDrawnOutcome(erasedOutcomeId, null, "a", 40),
+                                new EventsDrawnOutcome(otherOutcomeId, null, "b", 35),
+                                new EventsDrawnOutcome(thirdOutcomeId, null, "c", 25)),
                         CarryOverState.CASCADED)));
 
         consumer.handle(KafkaTestMessages.withHeaders(payload, eventId, EVENT_TYPE, 1));
@@ -282,11 +300,14 @@ class EventsDrawnGameEventHandlerTest {
                 eraNumber,
                 List.of(new EventsDrawnFutureEvent(
                         carriedOverEventId,
+                        null,
+                        null,
+                        null,
                         "carried",
                         List.of(
-                                new EventsDrawnOutcome(outcomeA, "a", 40),
-                                new EventsDrawnOutcome(outcomeB, "b", 35),
-                                new EventsDrawnOutcome(outcomeC, "c", 25)),
+                                new EventsDrawnOutcome(outcomeA, null, "a", 40),
+                                new EventsDrawnOutcome(outcomeB, null, "b", 35),
+                                new EventsDrawnOutcome(outcomeC, null, "c", 25)),
                         CarryOverState.CASCADED)));
 
         consumer.handle(KafkaTestMessages.withHeaders(payload, eventId, EVENT_TYPE, 1));
