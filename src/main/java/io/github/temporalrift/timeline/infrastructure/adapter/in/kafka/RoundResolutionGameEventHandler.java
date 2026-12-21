@@ -26,7 +26,6 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Re
 import io.github.temporalrift.timeline.application.port.in.PassParadoxResolutionUseCase;
 import io.github.temporalrift.timeline.application.port.in.PlayParadoxResolutionCardUseCase;
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
-import io.github.temporalrift.timeline.application.port.in.ResolveEraUseCase;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
@@ -43,6 +42,8 @@ import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 @Component
 class RoundResolutionGameEventHandler {
 
+    private static final GameEventIngestion.Spec MODE_SELECTED_SPEC =
+            new GameEventIngestion.Spec("RoundActionModeSelected", "futureevent.action-mode", 1);
     private static final GameEventIngestion.Spec CARD_PLAYED_SPEC =
             new GameEventIngestion.Spec("CardPlayed", "futureevent.card-played", 1);
     private static final GameEventIngestion.Spec SPECIAL_ACTION_PLAYED_SPEC =
@@ -106,7 +107,7 @@ class RoundResolutionGameEventHandler {
 
     private final RoundActionBufferPort buffer;
     private final ReplayRoundActionsUseCase replayRoundActions;
-    private final ResolveEraUseCase resolveEra;
+
     private final PlayParadoxResolutionCardUseCase playParadoxResolutionCard;
     private final PassParadoxResolutionUseCase passParadoxResolution;
     private final WeaverChainSagaUseCase weaverChainSaga;
@@ -118,7 +119,6 @@ class RoundResolutionGameEventHandler {
     RoundResolutionGameEventHandler(
             RoundActionBufferPort buffer,
             ReplayRoundActionsUseCase replayRoundActions,
-            ResolveEraUseCase resolveEra,
             PlayParadoxResolutionCardUseCase playParadoxResolutionCard,
             PassParadoxResolutionUseCase passParadoxResolution,
             WeaverChainSagaUseCase weaverChainSaga,
@@ -128,7 +128,7 @@ class RoundResolutionGameEventHandler {
             GameEventIngestion ingestion) {
         this.buffer = buffer;
         this.replayRoundActions = replayRoundActions;
-        this.resolveEra = resolveEra;
+
         this.playParadoxResolutionCard = playParadoxResolutionCard;
         this.passParadoxResolution = passParadoxResolution;
         this.weaverChainSaga = weaverChainSaga;
@@ -140,6 +140,7 @@ class RoundResolutionGameEventHandler {
 
     @Transactional(propagation = REQUIRES_NEW)
     public void handle(Message<Object> message) {
+        acceptMode(message);
         ingestion.accept(message, CARD_PLAYED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), CardPlayedPayload.class);
             if (payload.cardType() == null || !KNOWN_CARD_TYPES.contains(payload.cardType())) {
@@ -174,7 +175,7 @@ class RoundResolutionGameEventHandler {
         });
         ingestion.accept(message, RESOLUTION_STARTED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), ResolutionStartedPayload.class);
-            resolveEra.resolve(payload.gameId(), payload.eraNumber());
+            replayRoundActions.requestResolution(payload.gameId(), payload.eraNumber());
         });
         ingestion.accept(message, PARADOX_RESOLUTION_CARD_PLAYED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(
@@ -214,12 +215,14 @@ class RoundResolutionGameEventHandler {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), EraEndedPayload.class);
             // Runs in this same consumer group so it can never overtake the round replay that created this
             // game/era's entitlements. Idempotent: harmless on redelivery.
+            replayRoundActions.retireThrough(payload.gameId(), payload.eraNumber());
             scanEntitlements.deleteByGameAndEra(payload.gameId(), payload.eraNumber());
         });
         ingestion.accept(message, GAME_ENDED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), GameEndedPayload.class);
             // A final game can end without a following EraEnded, so this removes whatever the last era left
             // behind too. Idempotent: harmless on redelivery.
+            replayRoundActions.retireThrough(payload.gameId(), Integer.MAX_VALUE);
             scanEntitlements.deleteByGame(payload.gameId());
             cascadeCarryForward.deleteByGame(payload.gameId());
         });
@@ -235,6 +238,19 @@ class RoundResolutionGameEventHandler {
      * payload fails loud here — routed to the dead-letter topic — instead of persisting or publishing under a
      * null game/player or an out-of-range era/round.
      */
+    private void acceptMode(Message<Object> message) {
+        ingestion.accept(message, MODE_SELECTED_SPEC).ifPresent(envelope -> {
+            var mode = GameEventPayloads.read(
+                    objectMapper, message.getPayload(), GeneratedChannelContract.RoundActionModeSelectedPayload.class);
+            if (!mode.gameId().equals(envelope.gameId())) {
+                throw new IllegalArgumentException("Action mode game mismatch");
+            }
+            if (mode.actionMode() == GeneratedChannelContract.ActionMode.TWO_SLOT) {
+                replayRoundActions.selectTwoSlot(mode.gameId());
+            }
+        });
+    }
+
     private static void requireEnvelope(SpecialActionPlayedPayload payload) {
         Objects.requireNonNull(payload.gameId(), "gameId");
         Objects.requireNonNull(payload.playerId(), "playerId");

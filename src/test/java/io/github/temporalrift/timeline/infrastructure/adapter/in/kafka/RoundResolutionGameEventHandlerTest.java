@@ -48,7 +48,6 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Re
 import io.github.temporalrift.timeline.application.port.in.PassParadoxResolutionUseCase;
 import io.github.temporalrift.timeline.application.port.in.PlayParadoxResolutionCardUseCase;
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
-import io.github.temporalrift.timeline.application.port.in.ResolveEraUseCase;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.GameScope;
@@ -96,9 +95,6 @@ class RoundResolutionGameEventHandlerTest {
     ReplayRoundActionsUseCase replayRoundActions;
 
     @Mock
-    ResolveEraUseCase resolveEra;
-
-    @Mock
     PlayParadoxResolutionCardUseCase playParadoxResolutionCard;
 
     @Mock
@@ -127,7 +123,6 @@ class RoundResolutionGameEventHandlerTest {
         consumer = new RoundResolutionGameEventHandler(
                 buffer,
                 replayRoundActions,
-                resolveEra,
                 playParadoxResolutionCard,
                 passParadoxResolution,
                 weaverChainSaga,
@@ -429,7 +424,7 @@ class RoundResolutionGameEventHandlerTest {
         consumer.handle(KafkaTestMessages.withHeaders(
                 new ResolutionStartedPayload(gameId, eraNumber), eventId, RESOLUTION_STARTED_EVENT_TYPE, 1));
 
-        then(resolveEra).should().resolve(gameId, eraNumber);
+        then(replayRoundActions).should().requestResolution(gameId, eraNumber);
     }
 
     @Test
@@ -441,7 +436,7 @@ class RoundResolutionGameEventHandlerTest {
         consumer.handle(KafkaTestMessages.withHeaders(
                 new ResolutionStartedPayload(UUID.randomUUID(), 1), eventId, RESOLUTION_STARTED_EVENT_TYPE, 1));
 
-        then(resolveEra).should(never()).resolve(any(), anyInt());
+        then(replayRoundActions).should(never()).requestResolution(any(), anyInt());
     }
 
     @Test
@@ -455,7 +450,7 @@ class RoundResolutionGameEventHandlerTest {
 
         then(processedEvents).should(never()).claim(any(), any());
         then(buffer).should(never()).save(any(), anyInt(), anyInt(), any());
-        then(resolveEra).should(never()).resolve(any(), anyInt());
+        then(replayRoundActions).should(never()).requestResolution(any(), anyInt());
     }
 
     @Test
@@ -481,9 +476,9 @@ class RoundResolutionGameEventHandlerTest {
         consumer.handle(KafkaTestMessages.withHeaders(
                 new ResolutionStartedPayload(gameId, 1), resolutionEventId, RESOLUTION_STARTED_EVENT_TYPE, 1));
 
-        var order = inOrder(buffer, resolveEra);
+        var order = inOrder(buffer, replayRoundActions);
         order.verify(buffer).save(any(), anyInt(), anyInt(), any());
-        order.verify(resolveEra).resolve(gameId, 1);
+        order.verify(replayRoundActions).requestResolution(gameId, 1);
     }
 
     @Test

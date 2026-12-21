@@ -86,6 +86,10 @@ class OutboxEventEntity {
         return payload;
     }
 
+    void markSent() {
+        status = OutboxStatus.SENT;
+    }
+
     OutboxStatus status() {
         return status;
     }

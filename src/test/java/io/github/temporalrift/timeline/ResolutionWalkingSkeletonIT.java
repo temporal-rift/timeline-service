@@ -503,6 +503,86 @@ class ResolutionWalkingSkeletonIT {
         publish(gameId, "CardPlayed", payload);
     }
 
+    @Test
+    void earlyResolutionWaitsForFinalRound() {
+        var game = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        publish(game, "RoundActionModeSelected", Map.of("gameId", game, "actionMode", "TWO_SLOT"));
+        publishEraStarted(game, 1);
+        publishEventsDrawnThreeOutcomes(game, 1, event, y, 40, UUID.randomUUID(), 30, UUID.randomUUID(), 30);
+        publishActionRoundClosed(game, 1, 3);
+        var started = UUID.randomUUID();
+        publishResolutionStarted(game, 1, started);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(jdbcTemplate.queryForObject(
+                                "SELECT count(*) FROM processed_events WHERE event_id = ?", Integer.class, started))
+                        .isOne());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT count(*) FROM outbox_events "
+                                + "WHERE message_key=? AND headers->>'eventType'='EraResolutionCompleted'",
+                        Integer.class,
+                        game.toString()))
+                .isZero();
+        var card = Map.of(
+                "cardInstanceId",
+                UUID.randomUUID(),
+                "cardType",
+                "PUSH",
+                "grade",
+                "I",
+                "targetEventId",
+                event,
+                "targetOutcomeId",
+                y);
+        var plan = Map.of("playerId", player, "card", card);
+        var frozen = Map.of(
+                "gameId",
+                game,
+                "eraNumber",
+                1,
+                "roundNumber",
+                3,
+                "actionMode",
+                "TWO_SLOT",
+                "plans",
+                List.of(plan),
+                "cancelledSlots",
+                List.of());
+        publish(game, "RoundResolutionRequested", frozen);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(eventTypesOf(messagesFor(game)))
+                        .containsSubsequence(
+                                "RoundResolutionSettled",
+                                PROBABILITY_STATE_CALCULATED,
+                                OUTCOME_APPLIED,
+                                ERA_RESOLUTION_COMPLETED));
+        var duplicatePlan = UUID.randomUUID();
+        var duplicateStart = UUID.randomUUID();
+        publish(game, "RoundResolutionRequested", frozen, duplicatePlan);
+        publishResolutionStarted(game, 1, started);
+        publishResolutionStarted(game, 1, duplicateStart);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(jdbcTemplate.queryForObject(
+                                "SELECT count(DISTINCT event_id) FROM processed_events WHERE event_id IN (?, ?)",
+                                Integer.class,
+                                duplicatePlan,
+                                duplicateStart))
+                        .isEqualTo(2));
+        var recorded = jdbcTemplate.queryForList(
+                "SELECT headers->>'eventType' FROM outbox_events WHERE message_key=?", String.class, game.toString());
+        assertThat(recorded).containsOnlyOnce("RoundResolutionSettled", OUTCOME_APPLIED, ERA_RESOLUTION_COMPLETED);
+        var messages = messagesFor(game);
+        assertThat(eventTypesOf(messages))
+                .containsOnlyOnce("RoundResolutionSettled", OUTCOME_APPLIED, ERA_RESOLUTION_COMPLETED);
+        assertThat(probabilityOf(
+                        messages.get(indexOfEventType(messages, OUTCOME_APPLIED))
+                                .payload(),
+                        y))
+                .isEqualTo(50);
+    }
+
     private void publishResolutionStarted(UUID gameId, int eraNumber, UUID eventId) {
         publish(gameId, "ResolutionStarted", Map.of("gameId", gameId, "eraNumber", eraNumber), eventId);
     }
@@ -535,7 +615,9 @@ class ResolutionWalkingSkeletonIT {
 
     private void publish(UUID gameId, String eventType, Object payload, UUID eventId) {
         Message<Object> message = MessageBuilder.withPayload(payload)
-                .setHeader(KafkaHeaders.TOPIC, GAME_EVENTS_TOPIC)
+                .setHeader(
+                        KafkaHeaders.TOPIC,
+                        "RoundResolutionRequested".equals(eventType) ? "game.round-resolution" : GAME_EVENTS_TOPIC)
                 .setHeader(KafkaHeaders.KEY, gameId.toString())
                 .setHeader("eventId", eventId.toString())
                 .setHeader("aggregateId", gameId.toString())

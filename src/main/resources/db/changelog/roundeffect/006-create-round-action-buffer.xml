@@ -63,4 +63,21 @@
     </createIndex>
   </changeSet>
 
+  <changeSet id="create-round-handoff" author="timeline-service">
+    <createTable tableName="round_game_state">
+      <column name="two_slot" type="BOOLEAN" defaultValueBoolean="false"><constraints nullable="false"/></column>
+      <column name="game_id" type="UUID">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="retired_through" type="INT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+    </createTable>
+    <createTable tableName="round_handoff">
+      <column name="game_id" type="UUID"><constraints nullable="false"/></column>
+      <column name="era_number" type="INT"><constraints nullable="false"/></column>
+      <column name="round_number" type="INT"><constraints nullable="false"/></column>
+      <column name="state" type="TEXT"/>
+    </createTable>
+    <addPrimaryKey tableName="round_handoff" columnNames="game_id,era_number,round_number"/>
+  </changeSet>
+
 </databaseChangeLog>

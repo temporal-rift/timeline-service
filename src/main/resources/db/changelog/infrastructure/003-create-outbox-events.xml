@@ -51,4 +51,17 @@
     </createIndex>
   </changeSet>
 
+  <changeSet id="create-outbox-delivery-claim" author="timeline-service">
+    <createTable tableName="outbox_delivery_claim">
+      <column name="event_id" type="UUID">
+        <constraints primaryKey="true" nullable="false" references="outbox_events(id)"
+                     foreignKeyName="fk_claim_event" deleteCascade="true"/>
+      </column>
+      <column name="token" type="UUID"><constraints nullable="false"/></column>
+      <column name="expires_at" type="TIMESTAMP WITH TIME ZONE"><constraints nullable="false"/></column>
+    </createTable>
+    <sql>CREATE INDEX ix_outbox_ready ON outbox_events (seq) WHERE status &lt;&gt; 'SENT'</sql>
+    <sql>CREATE INDEX ix_outbox_unfinished ON outbox_events (message_key, seq) WHERE status &lt;&gt; 'SENT'</sql>
+  </changeSet>
+
 </databaseChangeLog>

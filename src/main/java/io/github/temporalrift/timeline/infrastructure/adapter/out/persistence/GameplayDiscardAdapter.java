@@ -1,5 +1,6 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
+import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -42,7 +43,11 @@ class GameplayDiscardAdapter implements GameplayDiscard {
         var tables = gameplayTables();
         if (!tables.isEmpty()) {
             jdbc.sql("TRUNCATE TABLE "
-                            + tables.stream().map(table -> '"' + table + '"').collect(Collectors.joining(", "))
+                            + tables.stream()
+                                    // Match the relay's event-before-claim lock order during concurrent confirmation.
+                                    .sorted(Comparator.comparing("outbox_delivery_claim"::equals))
+                                    .map(table -> '"' + table + '"')
+                                    .collect(Collectors.joining(", "))
                             + " RESTART IDENTITY CASCADE")
                     .update();
         }

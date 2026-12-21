@@ -35,6 +35,7 @@ import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.P
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ProbabilityStateRevealedOutcomeState;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ProbabilityStateRevealedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ResolutionFailedPayload;
+import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.RoundResolutionSettledPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.SpecialRejectedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ThreadRejectedPayload;
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
@@ -59,6 +60,7 @@ import io.github.temporalrift.timeline.domain.event.ParadoxResolved;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateCalculated;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
+import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
@@ -97,6 +99,9 @@ interface TimelineEventWireMapper {
     ParadoxCascadedProbabilityState toCarryForwardProbabilityState(Outcome outcome);
 
     ParadoxResolvedPayload toWire(ParadoxResolved event);
+
+    @Mapping(target = "actionMode", constant = "TWO_SLOT")
+    RoundResolutionSettledPayload toWire(RoundResolutionSettled event);
 
     AdjustedBandsPublishedPayload toWire(AdjustedBandsPublished event);
 

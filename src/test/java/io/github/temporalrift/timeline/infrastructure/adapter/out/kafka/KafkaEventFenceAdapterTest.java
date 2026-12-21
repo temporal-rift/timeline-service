@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -36,6 +37,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 class KafkaEventFenceAdapterTest {
 
     private static final String TOPIC = "game.events";
+    private static final TopicPartition RESTRICTED = new TopicPartition("game.round-resolution", 0);
     private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
 
     private final JdbcClient jdbc = mock(JdbcClient.class, RETURNS_DEEP_STUBS);
@@ -52,7 +54,16 @@ class KafkaEventFenceAdapterTest {
 
         assertThat(fence.isFenced(TOPIC, 0, 4L)).isTrue();
         assertThat(fence.isFenced(TOPIC, 0, 5L)).isFalse();
-        verify(admin).listOffsets(anyMap());
+        verify(admin)
+                .listOffsets(argThat(request ->
+                        request.size() == 2 && request.containsKey(PARTITION) && request.containsKey(RESTRICTED)));
+        verify(jdbc.sql(contains("INSERT INTO simulation_event_fence"))
+                        .param("topic", RESTRICTED.topic())
+                        .param("partition", 0)
+                        .param("nextOffset", 17L))
+                .update();
+        assertThat(fence.isFenced(RESTRICTED.topic(), 0, 16L)).isTrue();
+        assertThat(fence.isFenced(RESTRICTED.topic(), 0, 17L)).isFalse();
     }
 
     @Test
@@ -62,7 +73,7 @@ class KafkaEventFenceAdapterTest {
         when(failing.get(anyLong(), any())).thenThrow(new ExecutionException(new UnknownTopicOrPartitionException()));
         var described = mock(DescribeTopicsResult.class);
         when(described.topicNameValues()).thenReturn(Map.of(TOPIC, failing));
-        when(admin.describeTopics(List.of(TOPIC))).thenReturn(described);
+        when(admin.describeTopics(List.of(TOPIC, "game.round-resolution"))).thenReturn(described);
 
         var fence = new KafkaEventFenceAdapter(jdbc, () -> admin);
         fence.capture();
@@ -100,14 +111,18 @@ class KafkaEventFenceAdapterTest {
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void givenStoredFence(long nextOffset) {
         when(jdbc.sql(contains("SELECT topic")).query(any(RowMapper.class)).list())
-                .thenReturn((List) List.of(Map.entry(PARTITION, nextOffset)));
+                .thenReturn((List) List.of(Map.entry(PARTITION, nextOffset), Map.entry(RESTRICTED, 17L)));
     }
 
     private void givenEndOffsets(long endOffset) {
         givenPartitions();
         var info = new ListOffsetsResultInfo(endOffset, 0L, Optional.empty());
         when(admin.listOffsets(anyMap()))
-                .thenReturn(new ListOffsetsResult(Map.of(PARTITION, KafkaFuture.completedFuture(info))));
+                .thenReturn(new ListOffsetsResult(Map.of(
+                        PARTITION,
+                        KafkaFuture.completedFuture(info),
+                        RESTRICTED,
+                        KafkaFuture.completedFuture(new ListOffsetsResultInfo(17L, 0L, Optional.empty())))));
     }
 
     private void givenPartitions() {
@@ -116,7 +131,12 @@ class KafkaEventFenceAdapterTest {
         var description = mock(TopicDescription.class);
         when(description.partitions()).thenReturn(List.of(partitionInfo));
         var described = mock(DescribeTopicsResult.class);
-        when(described.topicNameValues()).thenReturn(Map.of(TOPIC, KafkaFuture.completedFuture(description)));
-        when(admin.describeTopics(List.of(TOPIC))).thenReturn(described);
+        when(described.topicNameValues())
+                .thenReturn(Map.of(
+                        TOPIC,
+                        KafkaFuture.completedFuture(description),
+                        RESTRICTED.topic(),
+                        KafkaFuture.completedFuture(description)));
+        when(admin.describeTopics(List.of(TOPIC, "game.round-resolution"))).thenReturn(described);
     }
 }

@@ -1,6 +1,6 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.outbox;
 
-import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -10,23 +10,64 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 interface OutboxEventJpaRepository extends JpaRepository<OutboxEventEntity, UUID> {
+    String TOKEN_PARAMETER = "token";
 
-    List<OutboxEventEntity> findByStatusOrderBySeqAsc(OutboxStatus status);
+    @Query(value = """
+            SELECT candidate.* FROM outbox_events candidate
+            WHERE candidate.status <> 'SENT'
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events earlier
+                  WHERE earlier.message_key = candidate.message_key
+                    AND earlier.seq < candidate.seq AND earlier.status <> 'SENT'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_delivery_claim lease
+                  WHERE lease.event_id = candidate.id AND lease.expires_at > CURRENT_TIMESTAMP
+              )
+            ORDER BY candidate.seq LIMIT 1 FOR UPDATE OF candidate SKIP LOCKED
+            """, nativeQuery = true)
+    Optional<OutboxEventEntity> lockNextHead();
 
-    /**
-     * Atomic conditional claim, mirroring this repo's other compare-and-set transitions
-     * (processed_events insert-first claim, reconnect-saga status transitions): only the caller that
-     * flips {@code expectedStatus} to {@code newStatus} may act on the row.
-     *
-     * <p>{@code @Transactional} lives here, not on {@code OutboxRelay}'s calling methods — those call
-     * this repository method via {@code this.claim(...)}-style self-invocation from {@code relay()},
-     * which bypasses Spring's proxy-based transaction advice entirely.
-     */
     @Modifying
+    @Query(value = """
+            INSERT INTO outbox_delivery_claim(event_id, token, expires_at)
+            VALUES (:id, :token, clock_timestamp() + interval '2 minutes')
+            ON CONFLICT(event_id) DO UPDATE SET token=excluded.token, expires_at=excluded.expires_at
+            WHERE outbox_delivery_claim.expires_at <= CURRENT_TIMESTAMP
+            """, nativeQuery = true)
+    int acquire(@Param("id") UUID id, @Param(TOKEN_PARAMETER) UUID token);
+
+    @Modifying
+    @Query(value = "DELETE FROM outbox_delivery_claim WHERE event_id=:id AND token=:token", nativeQuery = true)
+    int release(@Param("id") UUID id, @Param(TOKEN_PARAMETER) UUID token);
+
+    @Query(value = """
+            SELECT EXISTS (SELECT 1 FROM outbox_delivery_claim
+            WHERE event_id=:id AND token=:token AND expires_at > CURRENT_TIMESTAMP)
+            """, nativeQuery = true)
+    boolean owns(@Param("id") UUID id, @Param(TOKEN_PARAMETER) UUID token);
+
+    record Delivery(OutboxEventEntity event, UUID token) {}
+
+    /** Commit the lease before broker I/O. A crashed worker leaves its head eligible after expiry. */
     @Transactional
-    @Query("UPDATE OutboxEventEntity e SET e.status = :newStatus " + "WHERE e.id = :id AND e.status = :expectedStatus")
-    int compareAndSetStatus(
-            @Param("id") UUID id,
-            @Param("expectedStatus") OutboxStatus expectedStatus,
-            @Param("newStatus") OutboxStatus newStatus);
+    default Optional<Delivery> claimNext() {
+        var token = UUID.randomUUID();
+        return lockNextHead().filter(row -> acquire(row.id(), token) == 1).map(row -> new Delivery(row, token));
+    }
+
+    @Query(value = "SELECT * FROM outbox_events WHERE id=:id FOR UPDATE", nativeQuery = true)
+    Optional<OutboxEventEntity> lockEvent(@Param("id") UUID id);
+
+    /** Lock in the same order as acquisition. A superseded worker cannot confirm a newer owner's send. */
+    @Transactional
+    default boolean confirm(Delivery delivery) {
+        var id = delivery.event().id();
+        var row = lockEvent(id);
+        if (row.isEmpty() || release(id, delivery.token()) == 0) {
+            return false;
+        }
+        row.orElseThrow().markSent();
+        return true;
+    }
 }

@@ -33,6 +33,7 @@ import io.github.temporalrift.timeline.domain.event.ParadoxResolved;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateCalculated;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
+import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
@@ -73,6 +74,7 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
             case ParadoxResolutionPhaseStarted e -> publish("ParadoxResolutionPhaseStarted", mapper.toWire(e), event);
             case ParadoxCascaded e -> publish("ParadoxCascaded", mapper.toWire(e), event);
             case ParadoxResolved e -> publish("ParadoxResolved", mapper.toWire(e), event);
+            case RoundResolutionSettled e -> publish("RoundResolutionSettled", mapper.toWire(e), event);
             case AdjustedBandsPublished e -> publish("AdjustedBandsPublished", mapper.toWire(e), event);
             case CorruptInversionConfirmed e -> publish("CorruptInversionConfirmed", mapper.toWire(e), event);
             case AnnihilationResolved e -> publish("AnnihilationResolved", mapper.toWire(e), event);

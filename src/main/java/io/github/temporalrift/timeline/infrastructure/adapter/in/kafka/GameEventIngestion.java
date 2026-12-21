@@ -56,6 +56,8 @@ class GameEventIngestion {
             "ResolutionStarted",
             "DeclarationWindowOpened",
             "DeclarationOptionsOffered",
+            "RoundActionModeSelected",
+            "RoundParticipantReady",
             "ActionRoundStarted",
             "CardPlayed",
             "ActionRoundPassed",

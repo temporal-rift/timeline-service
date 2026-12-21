@@ -2,7 +2,10 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -11,6 +14,8 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ContextConfiguration;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -21,6 +26,10 @@ import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -28,6 +37,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.Buf
 @Import({
     TestcontainersConfiguration.class,
     JpaRoundActionBufferAdapterTest.ObjectMapperTestConfig.class,
+    JdbcRoundHandoffAdapter.class,
     JpaRoundActionBufferAdapter.class
 })
 class JpaRoundActionBufferAdapterTest {
@@ -37,6 +47,85 @@ class JpaRoundActionBufferAdapterTest {
         ObjectMapper objectMapper() {
             return JsonMapper.builder().findAndAddModules().build();
         }
+    }
+
+    @Autowired
+    RoundHandoffPort handoffs;
+
+    @Test
+    void retirementBeforeSelectionSurvivesLateRequestsWithoutEnablingTwoSlot() {
+        var game = UUID.randomUUID();
+        handoffs.retireThrough(game, 2);
+        handoffs.retireThrough(game, 1);
+        assertThat(handoffs.lock(new Coordinate(game, 2, 1))).isEqualTo(Handoff.RETIRED);
+        assertThat(handoffs.lock(new Coordinate(game, 3, 1))).isEqualTo(Handoff.EMPTY);
+        assertThat(handoffs.isTwoSlot(game)).isFalse();
+        handoffs.selectTwoSlot(game);
+        assertThat(handoffs.isTwoSlot(game)).isTrue();
+        assertThat(handoffs.lock(new Coordinate(game, 1, 1))).isEqualTo(Handoff.RETIRED);
+        handoffs.retireThrough(game, Integer.MAX_VALUE);
+        assertThat(handoffs.lock(new Coordinate(game, 3, 1))).isEqualTo(Handoff.RETIRED);
+        assertThat(handoffs.lock(new Coordinate(UUID.randomUUID(), 1, 1))).isEqualTo(Handoff.EMPTY);
+    }
+
+    @Test
+    void handoffRetainsFrozenActionsUntilSettlementAndSeparatesRounds() {
+        var game = UUID.randomUUID();
+        var key = new Coordinate(game, 1, 1);
+        assertThat(handoffs.isTwoSlot(game)).isFalse();
+        handoffs.selectTwoSlot(game);
+        handoffs.selectTwoSlot(game);
+        assertThat(handoffs.isTwoSlot(game)).isTrue();
+        var scan = scanAction(List.of(UUID.randomUUID()));
+        var input = new FrozenRound(List.of(scan), Set.of(scan.envelopeEventId()));
+        handoffs.save(key, handoffs.lock(key).receive(input));
+        var pending = handoffs.lock(key);
+        assertThat(pending.input()).isEqualTo(input);
+        assertThat(pending.ready()).isFalse();
+        assertThat(pending.close().ready()).isTrue();
+        handoffs.save(key, Handoff.PROCESSED);
+        assertThat(handoffs.lock(key).receive(input)).isEqualTo(Handoff.PROCESSED);
+        var late = new Coordinate(game, 1, 2);
+        assertThat(handoffs.lock(late)).isEqualTo(Handoff.EMPTY);
+        handoffs.save(late, pending);
+        handoffs.retireThrough(game, 1);
+        assertThat(handoffs.lock(late).receive(input)).isEqualTo(Handoff.RETIRED);
+        assertThat(handoffs.lock(new Coordinate(game, 2, 1))).isEqualTo(Handoff.EMPTY);
+    }
+
+    @Autowired
+    JdbcClient jdbc;
+
+    @Test
+    void controlledAbortPreservesResolutionAndCannotChangeSettledRounds() throws IOException {
+        var key = new Coordinate(UUID.randomUUID(), 1, 3);
+        var plan = new FrozenRound(List.of(scanAction(List.of(UUID.randomUUID()))), Set.of());
+        handoffs.save(key, handoffs.lock(key).requestResolution().receive(plan));
+        var revision = jdbc.sql("SELECT CAST(xmin AS text) FROM round_handoff WHERE game_id=?")
+                .param(key.gameId())
+                .query(String.class)
+                .single();
+        assertThat(abortPlan(key, "stale")).isZero();
+        assertThat(handoffs.lock(key).input()).isEqualTo(plan);
+        assertThat(abortPlan(key, revision)).isOne();
+        assertThat(abortPlan(key, revision)).isZero();
+        var repaired = handoffs.lock(key);
+        assertThat(repaired).isEqualTo(Handoff.EMPTY.requestResolution());
+        var corrected = new FrozenRound(List.of(), Set.of());
+        assertThat(repaired.receive(corrected).close().ready()).isTrue();
+        handoffs.save(key, Handoff.PROCESSED);
+        assertThat(abortPlan(key, revision)).isZero();
+        assertThat(handoffs.lock(key)).isEqualTo(Handoff.PROCESSED);
+    }
+
+    private int abortPlan(Coordinate key, String revision) throws IOException {
+        var sql = new ClassPathResource("operations/abort-pending-plan.sql").getContentAsString(StandardCharsets.UTF_8);
+        return jdbc.sql(sql)
+                .param("gameId", key.gameId())
+                .param("era", key.eraNumber())
+                .param("round", key.roundNumber())
+                .param("revision", revision)
+                .update();
     }
 
     @Autowired
