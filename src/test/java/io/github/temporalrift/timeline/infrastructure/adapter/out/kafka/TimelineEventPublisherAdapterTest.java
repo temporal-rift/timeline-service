@@ -69,6 +69,7 @@ class TimelineEventPublisherAdapterTest {
         var wire = new EraResolutionCompletedPayload(
                 gameId,
                 1,
+                null,
                 List.of(new EraTerminalResolution(UUID.randomUUID(), 0, "OUTCOME_APPLIED", UUID.randomUUID())));
         given(mapper.toWire(domain)).willReturn(wire);
         var envelope = TimelineEventEnvelope.create(UUID.randomUUID(), "FutureEvent", gameId, 1, domain, CLOCK);
@@ -82,7 +83,7 @@ class TimelineEventPublisherAdapterTest {
     void publish_emptyTerminalResolutions_rejectedBeforeOutbox() {
         var gameId = UUID.randomUUID();
         var domain = new EraResolutionCompleted(gameId, 1, List.of());
-        var wire = new EraResolutionCompletedPayload(gameId, 1, List.of());
+        var wire = new EraResolutionCompletedPayload(gameId, 1, null, List.of());
         given(mapper.toWire(domain)).willReturn(wire);
         var envelope = TimelineEventEnvelope.create(UUID.randomUUID(), "FutureEvent", gameId, 1, domain, CLOCK);
 
@@ -100,7 +101,7 @@ class TimelineEventPublisherAdapterTest {
                 UUID.randomUUID(),
                 1,
                 List.of(new TerminalResolution(UUID.randomUUID(), 0, TerminalResolution.TerminalState.CASCADED, null)));
-        var wire = new EraResolutionCompletedPayload(null, 1, List.of());
+        var wire = new EraResolutionCompletedPayload(null, 1, null, List.of());
         given(mapper.toWire(domain)).willReturn(wire);
         var envelope =
                 TimelineEventEnvelope.create(UUID.randomUUID(), "FutureEvent", UUID.randomUUID(), 1, domain, CLOCK);
@@ -121,7 +122,7 @@ class TimelineEventPublisherAdapterTest {
                 List.of(new TerminalResolution(
                         UUID.randomUUID(), 0, TerminalResolution.TerminalState.OUTCOME_APPLIED, UUID.randomUUID())));
         var wire = new EraResolutionCompletedPayload(
-                gameId, 1, List.of(new EraTerminalResolution(null, 0, "OUTCOME_APPLIED", UUID.randomUUID())));
+                gameId, 1, null, List.of(new EraTerminalResolution(null, 0, "OUTCOME_APPLIED", UUID.randomUUID())));
         given(mapper.toWire(domain)).willReturn(wire);
         var envelope = TimelineEventEnvelope.create(UUID.randomUUID(), "FutureEvent", gameId, 1, domain, CLOCK);
 
