@@ -995,7 +995,7 @@ class RoundResolutionGameEventHandlerTest {
     private static ActivistDeclarationRecordedPayload activistDeclarationRecorded(
             ActivistDeclarationMode mode, UUID targetEventId, UUID targetOutcomeId) {
         return new ActivistDeclarationRecordedPayload(
-                UUID.randomUUID(), ERA_NUMBER, 1, UUID.randomUUID(), mode, targetEventId, targetOutcomeId);
+                UUID.randomUUID(), ERA_NUMBER, 1, UUID.randomUUID(), mode, targetEventId, targetOutcomeId, null, null);
     }
 
     private static SpecialActionPlayedPayload specialActionPlayed(
