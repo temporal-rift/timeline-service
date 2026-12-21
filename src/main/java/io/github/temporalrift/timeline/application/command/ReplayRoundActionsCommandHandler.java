@@ -254,11 +254,11 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 eraNumber,
                 roundNumber,
                 new FrozenRound(actions, computeNullifyCancellations(actions, indexActionsByPlayer(actions))),
-                ReplayMode.LEGACY);
+                ReplayMode.SINGLE_SLOT);
     }
 
     private enum ReplayMode {
-        LEGACY,
+        SINGLE_SLOT,
         TWO_SLOT
     }
 
@@ -282,7 +282,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var cancelled = input.cancelled();
         var sorted = excludeStalledTargets(submitted, cancelled, events);
         var eligibleActionByPlayer = indexActionsByPlayer(
-                mode == ReplayMode.LEGACY
+                mode == ReplayMode.SINGLE_SLOT
                         ? sorted
                         : sorted.stream()
                                 .filter(a -> a.kind() == ActionKind.CARD_PLAYED)
@@ -856,7 +856,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         boolean boosts(BufferedAction actor, UUID outcome) {
             return declarations.stream()
                     .anyMatch(rally -> Objects.equals(rally.targetOutcomeId(), outcome)
-                            && (mode == ReplayMode.LEGACY
+                            && (mode == ReplayMode.SINGLE_SLOT
                                     || (!rally.playerId().equals(actor.playerId())
                                             && Objects.equals(rally.targetEventId(), actor.targetEventId()))));
         }
