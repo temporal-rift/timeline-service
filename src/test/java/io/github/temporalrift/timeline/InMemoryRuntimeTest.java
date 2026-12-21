@@ -16,6 +16,7 @@ import tools.jackson.databind.json.JsonMapper;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 import io.github.temporalrift.timeline.domain.port.out.SourceWatermarks;
 
 /** A game played through the in-memory boundary: records in through the delivery bean, published facts out the sink. */
@@ -28,6 +29,25 @@ class InMemoryRuntimeTest {
             JsonMapper.builder().findAndAddModules().build();
 
     private final List<Map<String, Object>> published = new CopyOnWriteArrayList<>();
+
+    @Test
+    void retirementBeforeSelectionSurvivesLateRequestsWithoutEnablingTwoSlot() {
+        try (var host = InMemoryTimelineHost.start(published::add).configureExecution()) {
+            var handoffs = host.bean(RoundHandoffPort.class);
+            var game = UUID.randomUUID();
+            handoffs.retireThrough(game, 2);
+            handoffs.retireThrough(game, 1);
+            assertThat(handoffs.lock(new Coordinate(game, 2, 1))).isEqualTo(Handoff.RETIRED);
+            assertThat(handoffs.lock(new Coordinate(game, 3, 1))).isEqualTo(Handoff.EMPTY);
+            assertThat(handoffs.isTwoSlot(game)).isFalse();
+            handoffs.selectTwoSlot(game);
+            assertThat(handoffs.isTwoSlot(game)).isTrue();
+            assertThat(handoffs.lock(new Coordinate(game, 1, 1))).isEqualTo(Handoff.RETIRED);
+            handoffs.retireThrough(game, Integer.MAX_VALUE);
+            assertThat(handoffs.lock(new Coordinate(game, 3, 1))).isEqualTo(Handoff.RETIRED);
+            assertThat(handoffs.lock(new Coordinate(UUID.randomUUID(), 1, 1))).isEqualTo(Handoff.EMPTY);
+        }
+    }
 
     @Test
     @DisplayName("an era resolved under in-memory reaches the sink on timeline.events in outbox order")

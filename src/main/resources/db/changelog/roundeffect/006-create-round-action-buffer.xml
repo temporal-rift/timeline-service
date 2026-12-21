@@ -61,7 +61,11 @@
       <column name="era_number"/>
       <column name="round_number"/>
     </createIndex>
-    <createTable tableName="two_slot_game">
+  </changeSet>
+
+  <changeSet id="create-round-handoff" author="timeline-service">
+    <createTable tableName="round_game_state">
+      <column name="two_slot" type="BOOLEAN" defaultValueBoolean="false"><constraints nullable="false"/></column>
       <column name="game_id" type="UUID">
         <constraints primaryKey="true" nullable="false"/>
       </column>

@@ -1,0 +1,142 @@
+package io.github.temporalrift.timeline.infrastructure.adapter.in.kafka;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import jakarta.validation.Validation;
+import jakarta.validation.ValidatorFactory;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.messaging.support.MessageBuilder;
+import tools.jackson.databind.json.JsonMapper;
+
+import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+
+class FrozenRoundKafkaConsumerTest {
+    private static final ValidatorFactory VALIDATORS = Validation.buildDefaultValidatorFactory();
+    private final UUID game = UUID.randomUUID();
+    private final UUID player = UUID.randomUUID();
+    private final Map<String, Object> declaration =
+            Map.of("mode", "MOMENTUM", "targetEventId", UUID.randomUUID(), "targetOutcomeId", UUID.randomUUID());
+    private final Map<String, Object> card =
+            Map.of("cardInstanceId", UUID.randomUUID(), "cardType", "PUSH", "grade", "I");
+    private final GameEventIngestion ingestion = mock(GameEventIngestion.class);
+    private final ReplayRoundActionsUseCase replay = mock(ReplayRoundActionsUseCase.class);
+    private final JsonMapper mapper = JsonMapper.builder().build();
+    private final FrozenRoundKafkaConsumer consumer =
+            new FrozenRoundKafkaConsumer(ingestion, mapper, VALIDATORS.getValidator(), replay);
+
+    @AfterAll
+    static void closeFactory() {
+        VALIDATORS.close();
+    }
+
+    @Test
+    void cancellationTargetsOnlyTheDeclarationSlot() {
+        var request = request();
+        request.put("plans", List.of(Map.of("playerId", player, "card", card, "declaration", declaration)));
+        request.put("cancelledSlots", List.of(Map.of("playerId", player, "slot", "SPECIAL")));
+        deliver(request);
+        var capture = ArgumentCaptor.forClass(FrozenRound.class);
+        verify(replay).receive(eq(new Coordinate(game, 1, 1)), capture.capture());
+        var round = capture.getValue();
+        assertThat(round.actions()).hasSize(2);
+        var first = round.actions().getFirst();
+        var last = round.actions().getLast();
+        assertThat(first.cardType()).isEqualTo("PUSH");
+        assertThat(last.specialAction()).isEqualTo("MOMENTUM");
+        assertThat(round.cancelled()).containsExactly(last.envelopeEventId()).doesNotContain(first.envelopeEventId());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,1", "-1,1", "1,0", "1,-1", "1,4"})
+    void rejectsInvalidCoordinates(int era, int round) {
+        var request = request();
+        request.put("eraNumber", era);
+        request.put("roundNumber", round);
+        reject(request);
+    }
+
+    @Test
+    void rejectsMalformedPlansBeforeReplay() {
+        var plan = Map.of("playerId", player);
+        reject("plans", List.of(plan, plan));
+        reject(
+                "plans",
+                List.of(Map.of(
+                        "playerId", player, "declaration", declaration, "special", Map.of("specialAction", "SEAL"))));
+        var late = request();
+        late.put("roundNumber", 2);
+        late.put("plans", List.of(Map.of("playerId", player, "declaration", declaration)));
+        reject(late);
+        reject("cancelledSlots", List.of(Map.of("playerId", UUID.randomUUID(), "slot", "CARD")));
+        reject("cancelledSlots", List.of(Map.of("playerId", player, "slot", "OTHER")));
+        reject("gameId", UUID.randomUUID());
+        reject("actionMode", "OTHER");
+        var badCard = new HashMap<>(card);
+        badCard.put("grade", "OTHER");
+        reject("plans", List.of(Map.of("playerId", player, "card", badCard)));
+        badCard.put("grade", null);
+        reject("plans", List.of(Map.of("playerId", player, "card", badCard)));
+        var missing = new ArrayList<>();
+        missing.add(null);
+        for (String field : List.of("plans", "cancelledSlots")) {
+            reject(field, null);
+            reject(field, missing);
+        }
+    }
+
+    private void reject(String key, Object value) {
+        var request = request();
+        request.put(key, value);
+        reject(request);
+    }
+
+    private void reject(Map<String, Object> request) {
+        assertThatThrownBy(() -> deliver(request)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(replay);
+    }
+
+    private HashMap<String, Object> request() {
+        return new HashMap<>(Map.of(
+                "gameId",
+                game,
+                "eraNumber",
+                1,
+                "roundNumber",
+                1,
+                "actionMode",
+                "TWO_SLOT",
+                "plans",
+                List.of(Map.of("playerId", player)),
+                "cancelledSlots",
+                List.of()));
+    }
+
+    private void deliver(Map<String, Object> request) {
+        var envelope = new GameEventEnvelope(
+                UUID.randomUUID(), game, "Game", game, Instant.EPOCH, 1, "RoundResolutionRequested");
+        when(ingestion.accept(any(), any())).thenReturn(Optional.of(envelope));
+        consumer.handle(MessageBuilder.<Object>withPayload(mapper.writeValueAsBytes(request))
+                .build());
+    }
+}

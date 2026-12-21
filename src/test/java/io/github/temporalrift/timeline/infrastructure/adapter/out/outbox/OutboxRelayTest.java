@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 
 import java.time.Instant;
@@ -16,7 +17,8 @@ import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.Answers;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -27,10 +29,12 @@ import org.springframework.messaging.Message;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import io.github.temporalrift.timeline.infrastructure.adapter.out.outbox.OutboxEventJpaRepository.Delivery;
+
 @ExtendWith(MockitoExtension.class)
 class OutboxRelayTest {
 
-    @Mock(answer = Answers.CALLS_REAL_METHODS)
+    @Mock
     OutboxEventJpaRepository repository;
 
     @Mock
@@ -43,32 +47,53 @@ class OutboxRelayTest {
     OutboxRelay relay;
 
     @Test
-    void confirmedSendMarksTheLockedRowSent() {
-        var row = pending("{}");
-        given(repository.unfinishedIds()).willReturn(List.of(row.id()));
-        given(repository.lockHead(row.id())).willReturn(Optional.of(row));
+    void sweepIsBounded() {
+        var delivery = new Delivery(pending("{}"), UUID.randomUUID());
+        given(repository.claimNext()).willReturn(Optional.of(delivery));
         given(kafkaTemplate.send(any(Message.class))).willReturn(CompletableFuture.completedFuture(null));
+        given(repository.confirm(delivery)).willReturn(true);
         relay.relay();
-        assertThat(row.status()).isEqualTo(OutboxStatus.SENT);
+        then(repository).should(times(OutboxRelay.MAX_PER_SWEEP)).confirm(delivery);
     }
 
     @Test
-    void lockedOrOutOfOrderRowsCannotSend() {
-        var id = UUID.randomUUID();
-        given(repository.unfinishedIds()).willReturn(List.of(id));
-        given(repository.lockHead(id)).willReturn(Optional.empty());
-        relay.relay();
-        then(kafkaTemplate).shouldHaveNoInteractions();
+    void interruptStopsTheSweepWithoutConfirming() {
+        var delivery = new Delivery(pending("{}"), UUID.randomUUID());
+        given(repository.claimNext()).willReturn(Optional.of(delivery));
+        given(kafkaTemplate.send(any(Message.class))).willAnswer(invocation -> {
+            Thread.currentThread().interrupt();
+            return new CompletableFuture<>();
+        });
+        try {
+            relay.relay();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            then(repository).should().claimNext();
+            then(repository).should(never()).confirm(any());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
-    @Test
-    void malformedRowRemainsUnfinished() {
-        var row = pending("not-json");
-        given(repository.unfinishedIds()).willReturn(List.of(row.id()));
-        given(repository.lockHead(row.id())).willReturn(Optional.of(row));
+    @ParameterizedTest
+    @ValueSource(strings = {"not-json", "{}"})
+    void malformedRowOrBrokerFailureDoesNotBlockAnotherGame(String headers) {
+        var bad = new Delivery(pending(headers), UUID.randomUUID());
+        var other = new Delivery(
+                OutboxEventEntity.pending(UUID.randomUUID(), "timeline.events", "game-2", "{}", "{}", Instant.EPOCH),
+                UUID.randomUUID());
+        given(repository.claimNext())
+                .willReturn(Optional.of(bad))
+                .willReturn(Optional.of(other))
+                .willReturn(Optional.empty());
+        var sends = given(kafkaTemplate.send(any(Message.class)));
+        if ("{}".equals(headers)) {
+            sends = sends.willThrow(new IllegalStateException("broker unavailable"));
+        }
+        sends.willReturn(CompletableFuture.completedFuture(null));
+        given(repository.confirm(other)).willReturn(true);
         relay.relay();
-        then(kafkaTemplate).shouldHaveNoInteractions();
-        assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+        then(repository).should(never()).confirm(bad);
+        then(repository).should().confirm(other);
     }
 
     private static OutboxEventEntity pending(String headers) {
@@ -85,8 +110,14 @@ class OutboxRelayTest {
                 "finalProbabilities":[],"consequentialErasures":["%s"]}""";
         var payload = template.formatted(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), erased);
         var row = OutboxEventEntity.pending(id, "timeline.events", "game-1", "{}", payload, Instant.EPOCH);
-        given(repository.unfinishedIds()).willReturn(List.of(id));
-        given(repository.lockHead(id)).willReturn(Optional.of(row));
+        var firstAttempt = new Delivery(row, UUID.randomUUID());
+        var retry = new Delivery(row, UUID.randomUUID());
+        given(repository.claimNext())
+                .willReturn(Optional.of(firstAttempt))
+                .willReturn(Optional.empty())
+                .willReturn(Optional.of(retry))
+                .willReturn(Optional.empty());
+        given(repository.confirm(retry)).willReturn(true);
         given(kafkaTemplate.send(any(Message.class)))
                 .willThrow(new IllegalStateException("broker unavailable"))
                 .willReturn(CompletableFuture.completedFuture(null));
@@ -101,6 +132,7 @@ class OutboxRelayTest {
         Map<Object, Object> retried =
                 Map.copyOf((Map<?, ?>) sent.getAllValues().get(1).getPayload());
         assertThat(retried).isEqualTo(first).containsEntry("consequentialErasures", List.of(erased.toString()));
-        assertThat(row.status()).isEqualTo(OutboxStatus.SENT);
+        then(repository).should(never()).confirm(firstAttempt);
+        then(repository).should().confirm(retry);
     }
 }

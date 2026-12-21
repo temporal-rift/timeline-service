@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+import io.github.temporalrift.asyncapi.roundresolutionevents.GeneratedChannelContract;
 import io.github.temporalrift.asyncapi.roundresolutionevents.GeneratedChannelContract.ActionMode;
 import io.github.temporalrift.asyncapi.roundresolutionevents.GeneratedChannelContract.FrozenRoundPlan;
 import io.github.temporalrift.asyncapi.roundresolutionevents.GeneratedChannelContract.RoundResolutionRequestedPayload;
@@ -62,6 +63,9 @@ class FrozenRoundKafkaConsumer {
         var actions = new ArrayList<BufferedAction>();
         var cancelled = new HashSet<UUID>();
         for (var plan : payload.plans()) {
+            if (plan == null) {
+                throw new IllegalArgumentException("Missing frozen plan");
+            }
             var player = plan.playerId();
             if (!players.add(player)
                     || (plan.declaration() != null && (plan.special() != null || payload.roundNumber() != 1))) {
@@ -70,7 +74,9 @@ class FrozenRoundKafkaConsumer {
             appendActions(plan, actions);
         }
         for (RoundSlotTarget target : payload.cancelledSlots()) {
-            if (!players.contains(target.playerId()) || (target.slot() != Slot.CARD && target.slot() != Slot.SPECIAL)) {
+            if (target == null
+                    || !players.contains(target.playerId())
+                    || (target.slot() != Slot.CARD && target.slot() != Slot.SPECIAL)) {
                 throw new IllegalArgumentException("Invalid cancellation target");
             }
             cancelled.add(slotId(target.playerId(), target.slot()));
@@ -83,6 +89,13 @@ class FrozenRoundKafkaConsumer {
         var card = plan.card();
         var special = plan.special();
         var declaration = plan.declaration();
+        if ((card != null
+                        && (card.cardType() == GeneratedChannelContract.CardType.UNKNOWN
+                                || card.grade() == GeneratedChannelContract.CardGrade.UNKNOWN))
+                || (special != null && special.specialAction() == GeneratedChannelContract.SpecialAction.UNKNOWN)
+                || (declaration != null && declaration.mode() == GeneratedChannelContract.Mode.UNKNOWN)) {
+            throw new IllegalArgumentException("Unrecognized frozen action");
+        }
         if (card != null) {
             actions.add(new BufferedAction(
                     ActionKind.CARD_PLAYED,

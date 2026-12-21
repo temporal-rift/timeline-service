@@ -22,14 +22,15 @@ class JdbcRoundHandoffAdapter implements RoundHandoffPort {
 
     @Override
     public void selectTwoSlot(UUID gameId) {
-        jdbc.sql("INSERT INTO two_slot_game(game_id) VALUES (?) ON CONFLICT DO NOTHING")
-                .param(gameId)
-                .update();
+        jdbc.sql("""
+                INSERT INTO round_game_state(game_id,two_slot) VALUES (?,true)
+                ON CONFLICT(game_id) DO UPDATE SET two_slot=true
+                """).param(gameId).update();
     }
 
     @Override
     public boolean isTwoSlot(UUID gameId) {
-        return jdbc.sql("SELECT EXISTS(SELECT 1 FROM two_slot_game WHERE game_id = ?)")
+        return jdbc.sql("SELECT EXISTS(SELECT 1 FROM round_game_state WHERE game_id = ? AND two_slot)")
                 .param(gameId)
                 .query(Boolean.class)
                 .single();
@@ -37,9 +38,11 @@ class JdbcRoundHandoffAdapter implements RoundHandoffPort {
 
     @Override
     public void retireThrough(UUID gameId, int eraNumber) {
-        jdbc.sql("UPDATE two_slot_game SET retired_through=GREATEST(retired_through,?) WHERE game_id=?")
-                .params(eraNumber, gameId)
-                .update();
+        jdbc.sql("""
+                INSERT INTO round_game_state(game_id,retired_through) VALUES (?,?)
+                ON CONFLICT(game_id) DO UPDATE
+                SET retired_through=GREATEST(round_game_state.retired_through,excluded.retired_through)
+                """).params(gameId, eraNumber).update();
         jdbc.sql("DELETE FROM round_handoff WHERE game_id=? AND era_number<=?")
                 .params(gameId, eraNumber)
                 .update();
@@ -48,8 +51,10 @@ class JdbcRoundHandoffAdapter implements RoundHandoffPort {
     @Override
     public Handoff lock(Coordinate coordinate) {
         // A restricted request can precede the public mode selection. Serialize cleanup with both.
-        selectTwoSlot(coordinate.gameId());
-        int retired = jdbc.sql("SELECT retired_through FROM two_slot_game WHERE game_id=? FOR UPDATE")
+        jdbc.sql("INSERT INTO round_game_state(game_id) VALUES (?) ON CONFLICT DO NOTHING")
+                .param(coordinate.gameId())
+                .update();
+        int retired = jdbc.sql("SELECT retired_through FROM round_game_state WHERE game_id=? FOR UPDATE")
                 .param(coordinate.gameId())
                 .query(Integer.class)
                 .single();

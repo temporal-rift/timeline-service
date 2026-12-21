@@ -13,11 +13,12 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
-/** Each send holds only the oldest unfinished row of its game until confirmation. */
+/** Lease one game head at a time. Kafka I/O runs between the claim and confirmation transactions. */
 @Component
 @Profile("!in-memory")
 class OutboxRelay {
 
+    static final int MAX_PER_SWEEP = 100;
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
     private final OutboxEventJpaRepository repository;
@@ -35,8 +36,17 @@ class OutboxRelay {
 
     @Scheduled(fixedDelay = 1000)
     void relay() {
-        for (var id : repository.unfinishedIds()) {
-            repository.relayIfFirst(id, this::send);
+        for (int count = 0; count < MAX_PER_SWEEP && !Thread.currentThread().isInterrupted(); count++) {
+            var next = repository.claimNext();
+            if (next.isEmpty() || Thread.currentThread().isInterrupted()) {
+                return;
+            }
+            var delivery = next.orElseThrow();
+            if (send(delivery.event()) && !repository.confirm(delivery)) {
+                log.warn(
+                        "Lost delivery lease for outbox event {}",
+                        delivery.event().id());
+            }
         }
     }
 
@@ -59,10 +69,13 @@ class OutboxRelay {
             return true;
         } catch (InterruptedException _) {
             Thread.currentThread().interrupt();
-            log.warn("Interrupted relaying outbox event {} to {} — will retry next sweep", row.id(), row.topic());
+            log.warn(
+                    "Interrupted relaying outbox event {} to {} — will retry after lease expiry",
+                    row.id(),
+                    row.topic());
             return false;
         } catch (Exception e) {
-            log.warn("Failed to relay outbox event {} to {} — will retry next sweep", row.id(), row.topic(), e);
+            log.warn("Failed to relay outbox event {} to {} — will retry after lease expiry", row.id(), row.topic(), e);
             return false;
         }
     }

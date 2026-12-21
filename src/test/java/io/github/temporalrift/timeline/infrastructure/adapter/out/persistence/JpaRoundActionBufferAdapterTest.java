@@ -49,6 +49,22 @@ class JpaRoundActionBufferAdapterTest {
     RoundHandoffPort handoffs;
 
     @Test
+    void retirementBeforeSelectionSurvivesLateRequestsWithoutEnablingTwoSlot() {
+        var game = UUID.randomUUID();
+        handoffs.retireThrough(game, 2);
+        handoffs.retireThrough(game, 1);
+        assertThat(handoffs.lock(new Coordinate(game, 2, 1))).isEqualTo(Handoff.RETIRED);
+        assertThat(handoffs.lock(new Coordinate(game, 3, 1))).isEqualTo(Handoff.EMPTY);
+        assertThat(handoffs.isTwoSlot(game)).isFalse();
+        handoffs.selectTwoSlot(game);
+        assertThat(handoffs.isTwoSlot(game)).isTrue();
+        assertThat(handoffs.lock(new Coordinate(game, 1, 1))).isEqualTo(Handoff.RETIRED);
+        handoffs.retireThrough(game, Integer.MAX_VALUE);
+        assertThat(handoffs.lock(new Coordinate(game, 3, 1))).isEqualTo(Handoff.RETIRED);
+        assertThat(handoffs.lock(new Coordinate(UUID.randomUUID(), 1, 1))).isEqualTo(Handoff.EMPTY);
+    }
+
+    @Test
     void handoffRetainsFrozenActionsUntilSettlementAndSeparatesRounds() {
         var game = UUID.randomUUID();
         var key = new Coordinate(game, 1, 1);

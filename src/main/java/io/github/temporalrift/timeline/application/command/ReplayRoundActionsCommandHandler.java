@@ -263,7 +263,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     }
 
     private void settle(UUID gameId, int eraNumber, int roundNumber, FrozenRound input, ReplayMode mode) {
-        var events = new ReplayEvents();
+        var events = new ReplayEvents(mode);
         if (!input.actions().isEmpty()) {
             replayActions(gameId, eraNumber, roundNumber, input, events, mode);
         }
@@ -282,7 +282,11 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var cancelled = input.cancelled();
         var sorted = excludeStalledTargets(submitted, cancelled, events);
         var eligibleActionByPlayer = indexActionsByPlayer(
-                sorted.stream().filter(a -> a.kind() == ActionKind.CARD_PLAYED).toList());
+                mode == ReplayMode.LEGACY
+                        ? sorted
+                        : sorted.stream()
+                                .filter(a -> a.kind() == ActionKind.CARD_PLAYED)
+                                .toList());
 
         if (roundNumber == 1) {
             applyTier(
@@ -354,11 +358,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                                     rallies)));
         }
 
-        var touchedEventIds = new LinkedHashSet<UUID>();
         var tookEffectEnvelopeIds = new HashSet<UUID>();
         effectsByEvent.forEach((eventId, effects) -> events.find(eventId).ifPresent(futureEvent -> {
             applySimultaneously(futureEvent, effects, tookEffectEnvelopeIds);
-            touchedEventIds.add(eventId);
+            events.shifted.add(eventId);
         }));
 
         applyTier(sorted, cancelled, a -> isCardType(a, CARD_TYPE_STALL), a -> applyStall(a, events));
@@ -367,7 +370,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 gameId, eraNumber, roundNumber, byEnvelopeId, corruptTargets, tookEffectEnvelopeIds);
         publishMimicResults(gameId, eraNumber, roundNumber, mimics, tookEffectEnvelopeIds);
 
-        validateSums(gameId, eraNumber, touchedEventIds, events, mode);
+        validateSums(gameId, eraNumber, events);
 
         resolveScanEntitlements(gameId, eraNumber, sorted, cancelled, events);
     }
@@ -529,14 +532,16 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * weights while letting a Round 1 NULLIFY naming the declarer skip it instead of reversing it.
      */
     private void applyMomentumBonus(BufferedAction a, ReplayEvents events) {
-        events.find(a.targetEventId())
-                .ifPresent(futureEvent -> futureEvents.append(
-                        a.targetEventId(),
-                        futureEvent.applyShift(
-                                new ProbabilityShift.Push(a.targetOutcomeId()),
-                                rules.momentumBonus(),
-                                rules.probabilityFloor(),
-                                rules.probabilityCeiling())));
+        events.find(a.targetEventId()).ifPresent(futureEvent -> {
+            events.trackEarlyShift(a.targetEventId());
+            futureEvents.append(
+                    a.targetEventId(),
+                    futureEvent.applyShift(
+                            new ProbabilityShift.Push(a.targetOutcomeId()),
+                            rules.momentumBonus(),
+                            rules.probabilityFloor(),
+                            rules.probabilityCeiling()));
+        });
     }
 
     private void applySeal(BufferedAction a, ReplayEvents events) {
@@ -626,8 +631,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 .filter(a -> !resolutions.get(a).blockedByChainProtection())
                 .collect(Collectors.groupingBy(BufferedAction::targetEventId, LinkedHashMap::new, Collectors.toList()))
                 .forEach((eventId, actions) -> events.find(eventId)
-                        .ifPresent(futureEvent -> rejectedActions.addAll(
-                                annihilateTogether(gameId, eraNumber, roundNumber, eventId, futureEvent, actions))));
+                        .ifPresent(futureEvent -> rejectedActions.addAll(annihilateTogether(
+                                gameId, eraNumber, roundNumber, eventId, futureEvent, actions, events))));
         resolutions.entrySet().stream()
                 .filter(entry -> !rejectedActions.contains(entry.getKey()))
                 .map(Map.Entry::getValue)
@@ -665,7 +670,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             int roundNumber,
             UUID eventId,
             FutureEvent futureEvent,
-            List<BufferedAction> actions) {
+            List<BufferedAction> actions,
+            ReplayEvents events) {
         var fresh = actions.stream()
                 .filter(a -> !futureEvent.isAnnihilated(a.targetOutcomeId()))
                 .toList();
@@ -684,6 +690,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             fresh.forEach(a -> publishAnnihilateRejected(gameId, eraNumber, a));
             return fresh;
         }
+        events.trackEarlyShift(eventId);
         futureEvents.append(eventId, futureEvent.annihilateOutcomes(targets, floor, ceiling, redistribution));
         targets.forEach(outcomeId -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, eventId, outcomeId));
         return List.of();
@@ -1122,15 +1129,14 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         });
     }
 
-    private void validateSums(
-            UUID gameId, int eraNumber, Set<UUID> touchedEventIds, ReplayEvents events, ReplayMode mode) {
-        for (var eventId : touchedEventIds) {
+    private void validateSums(UUID gameId, int eraNumber, ReplayEvents events) {
+        for (var eventId : events.shifted) {
             var futureEvent = events.get(eventId);
             int sum = futureEvent.outcomes().stream()
                     .mapToInt(Outcome::probability)
                     .sum();
             if (sum != 100) {
-                if (mode == ReplayMode.TWO_SLOT) {
+                if (events.mode == ReplayMode.TWO_SLOT) {
                     throw new IllegalStateException("Invalid probability total during frozen round settlement");
                 }
                 publisher.publish(TimelineEventEnvelope.create(
@@ -1158,8 +1164,21 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     /** Mutable aggregates and unavailable targets belong to one replay; later rounds load persisted state afresh. */
     private final class ReplayEvents {
+        private final ReplayMode mode;
+
+        private final Set<UUID> shifted = new LinkedHashSet<>();
         private final Map<UUID, FutureEvent> loadedEvents = new HashMap<>();
         private final Set<UUID> unavailableEventIds = new HashSet<>();
+
+        ReplayEvents(ReplayMode mode) {
+            this.mode = mode;
+        }
+
+        private void trackEarlyShift(UUID eventId) {
+            if (mode == ReplayMode.TWO_SLOT) {
+                shifted.add(eventId);
+            }
+        }
 
         private FutureEvent get(UUID eventId) {
             if (!loadedEvents.containsKey(eventId) && unavailableEventIds.contains(eventId)) {
