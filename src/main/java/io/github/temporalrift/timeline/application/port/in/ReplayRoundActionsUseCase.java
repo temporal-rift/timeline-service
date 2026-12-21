@@ -2,17 +2,18 @@ package io.github.temporalrift.timeline.application.port.in;
 
 import java.util.UUID;
 
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+
 /**
- * Driving port: replay a closed round's buffered {@code CardPlayed}/{@code SpecialActionPlayed} actions in
- * strict priority-tier order ({@code NULLIFY -> SEAL -> ANNIHILATE -> CASCADE -> CORRUPT
- * -> MIMIC -> AMPLIFY -> remaining cards by submission timestamp}). Player-targeted modifiers correlate from the
- * complete round, so their effect does not depend on relative submission order. Replaces
- * {@code ApplyProbabilityShiftUseCase}, {@code PlayCardModifierUseCase}, {@code PlaySpecialActionUseCase}, and
- * {@code ResolvePendingCorruptUseCase} — those applied each action
- * immediately on consumption; this instead reads the whole round back once its {@code ActionRoundClosed}
- * arrives and applies it in one pass.
+ * A public close replays a legacy buffer. In two-slot games it joins the restricted input
+ * at the round coordinate, so either delivery can complete settlement.
  */
 public interface ReplayRoundActionsUseCase {
+
+    void selectTwoSlot(UUID gameId);
+
+    void receive(Coordinate coordinate, FrozenRound input);
 
     void replay(UUID gameId, int eraNumber, int roundNumber);
 }

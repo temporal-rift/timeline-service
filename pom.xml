@@ -56,6 +56,7 @@
 
         <timeline-event.version>7.9.0</timeline-event.version>
         <session-event.version>8.0.0</session-event.version>
+        <round-resolution-event.version>1.0.0</round-resolution-event.version>
         <action-event.version>9.9.0</action-event.version>
         <chains-api.version>2.0.0</chains-api.version>
         <simulation-control-api.version>2.3.0</simulation-control-api.version>
@@ -83,6 +84,11 @@
             <groupId>io.github.temporal-rift</groupId>
             <artifactId>action-event</artifactId>
             <version>${action-event.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.temporal-rift</groupId>
+            <artifactId>round-resolution-event</artifactId>
+            <version>${round-resolution-event.version}</version>
         </dependency>
         <!-- Spec-only: bundles chains-api's OpenAPI specification. Codegen for it is driven by the
              openapi-generator-maven-plugin execution below. -->

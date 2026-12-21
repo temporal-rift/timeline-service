@@ -3,6 +3,7 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,10 @@ import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -28,6 +33,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.Buf
 @Import({
     TestcontainersConfiguration.class,
     JpaRoundActionBufferAdapterTest.ObjectMapperTestConfig.class,
+    JdbcRoundHandoffAdapter.class,
     JpaRoundActionBufferAdapter.class
 })
 class JpaRoundActionBufferAdapterTest {
@@ -37,6 +43,29 @@ class JpaRoundActionBufferAdapterTest {
         ObjectMapper objectMapper() {
             return JsonMapper.builder().findAndAddModules().build();
         }
+    }
+
+    @Autowired
+    RoundHandoffPort handoffs;
+
+    @Test
+    void handoffRetainsFrozenActionsUntilSettlementAndSeparatesRounds() {
+        var game = UUID.randomUUID();
+        var key = new Coordinate(game, 1, 1);
+        assertThat(handoffs.isTwoSlot(game)).isFalse();
+        handoffs.selectTwoSlot(game);
+        handoffs.selectTwoSlot(game);
+        assertThat(handoffs.isTwoSlot(game)).isTrue();
+        var scan = scanAction(List.of(UUID.randomUUID()));
+        var input = new FrozenRound(List.of(scan), Set.of(scan.envelopeEventId()));
+        handoffs.save(key, handoffs.lock(key).receive(input));
+        var pending = handoffs.lock(key);
+        assertThat(pending.input()).isEqualTo(input);
+        assertThat(pending.ready()).isFalse();
+        assertThat(pending.close().ready()).isTrue();
+        handoffs.save(key, Handoff.SETTLED);
+        assertThat(handoffs.lock(key).receive(input)).isEqualTo(Handoff.SETTLED);
+        assertThat(handoffs.lock(new Coordinate(game, 1, 2))).isEqualTo(Handoff.EMPTY);
     }
 
     @Autowired

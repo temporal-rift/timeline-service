@@ -13,12 +13,16 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.SourceWatermarks;
 
 /** A game played through the in-memory boundary: records in through the delivery bean, published facts out the sink. */
 class InMemoryRuntimeTest {
 
     private static final String LIFECYCLE_GROUP = "timeline-service.futureevent.game-events";
+    private static final String REQUEST_GROUP = "timeline-service.futureevent.round-resolution";
     private static final String FACTION_GROUP = "timeline-service.membership.faction-assigned";
     private static final JsonMapper JSON =
             JsonMapper.builder().findAndAddModules().build();
@@ -76,7 +80,7 @@ class InMemoryRuntimeTest {
             var watermarks = host.bean(SourceWatermarks.class);
             assertThat(watermarks.current())
                     .extracting(w -> w.groupId() + "|" + w.nextOffset())
-                    .containsExactly(LIFECYCLE_GROUP + "|0", FACTION_GROUP + "|0");
+                    .containsExactly(LIFECYCLE_GROUP + "|0", REQUEST_GROUP + "|0", FACTION_GROUP + "|0");
 
             var gameId = UUID.randomUUID();
             host.delivery()
@@ -86,7 +90,7 @@ class InMemoryRuntimeTest {
 
             assertThat(watermarks.current())
                     .extracting(w -> w.groupId() + "|" + w.nextOffset())
-                    .containsExactly(LIFECYCLE_GROUP + "|1", FACTION_GROUP + "|1");
+                    .containsExactly(LIFECYCLE_GROUP + "|1", REQUEST_GROUP + "|0", FACTION_GROUP + "|1");
         }
     }
 
@@ -116,6 +120,170 @@ class InMemoryRuntimeTest {
         delivery.accept(GameEventRecords.twoOutcomeEventDrawn(
                 gameId, UUID.randomUUID(), 1, UUID.randomUUID(), UUID.randomUUID(), 70, UUID.randomUUID(), 30));
         delivery.accept(GameEventRecords.resolutionStarted(gameId, resolutionEventId(gameId), 1));
+    }
+
+    @Test
+    void frozenDeclarationAndAllyTransferRespectTheMask() {
+        try (var host = InMemoryTimelineHost.start(published::add).configureExecution()) {
+            var game = UUID.randomUUID();
+            var actor = UUID.randomUUID();
+            var ally = UUID.randomUUID();
+            var eventId = UUID.randomUUID();
+            var y = UUID.randomUUID();
+            var delivery = host.delivery();
+            var mode = Map.of("gameId", game, "actionMode", "TWO_SLOT");
+            delivery.accept(GameEventRecords.envelope(game, "RoundActionModeSelected", UUID.randomUUID(), mode));
+            delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, List.of(actor, ally)));
+            delivery.accept(GameEventRecords.threeOutcomeEventDrawn(
+                    game, UUID.randomUUID(), 1, eventId, y, 40, UUID.randomUUID(), 30, UUID.randomUUID(), 30));
+            var declaration = Map.of("mode", "RALLY", "targetEventId", eventId, "targetOutcomeId", y);
+            var plans = List.of(
+                    Map.of("playerId", actor, "card", push(eventId, y), "declaration", declaration),
+                    Map.of("playerId", ally, "card", push(eventId, y)));
+            var mask = List.of(Map.of("playerId", actor, "slot", "CARD"));
+            var request = request(game, 1, plans, mask);
+            delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 1));
+            delivery.accept(request);
+            assertThat(host.bean(FutureEventRepository.class)
+                            .findById(eventId)
+                            .outcomes()
+                            .getFirst()
+                            .probability())
+                    .isEqualTo(55);
+        }
+    }
+
+    private static Map<String, Object> push(UUID eventId, UUID y) {
+        return Map.of(
+                "cardInstanceId",
+                UUID.randomUUID(),
+                "cardType",
+                "PUSH",
+                "grade",
+                "I",
+                "targetEventId",
+                eventId,
+                "targetOutcomeId",
+                y);
+    }
+
+    @Test
+    void frozenMaskLeavesThePushLiveAndReplayCannotMoveItTwice() {
+        try (var host = InMemoryTimelineHost.start(published::add).configureExecution()) {
+            var game = UUID.randomUUID();
+            var actor = UUID.randomUUID();
+            var eventId = UUID.randomUUID();
+            var y = UUID.randomUUID();
+            var delivery = host.delivery();
+            var mode = Map.of("gameId", game, "actionMode", "TWO_SLOT");
+            delivery.accept(GameEventRecords.envelope(game, "RoundActionModeSelected", UUID.randomUUID(), mode));
+            delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, List.of(actor)));
+            delivery.accept(GameEventRecords.threeOutcomeEventDrawn(
+                    game, UUID.randomUUID(), 1, eventId, y, 40, UUID.randomUUID(), 30, UUID.randomUUID(), 30));
+            var card = push(eventId, y);
+            var special = Map.of("specialAction", "REWEAVE", "targetEventId", eventId, "targetOutcomeId", y);
+            var plan = Map.of("playerId", actor, "card", card, "special", special);
+            var mask = List.of(Map.of("playerId", actor, "slot", "SPECIAL"));
+            var request = request(game, 1, List.of(plan), mask);
+            var events = host.bean(FutureEventRepository.class);
+            delivery.accept(request);
+            assertThat(events.findById(eventId).outcomes().getFirst().probability())
+                    .isEqualTo(40);
+            delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 1));
+            delivery.accept(request);
+            delivery.accept(request(game, 1, List.of(plan), mask));
+            assertThat(events.findById(eventId).outcomes().getFirst().probability())
+                    .isEqualTo(50);
+            await().atMost(Duration.ofSeconds(30))
+                    .untilAsserted(() -> assertThat(eventTypes(game)).containsExactly("RoundResolutionSettled"));
+        }
+    }
+
+    @Test
+    void frozenRoundWaitsForCloseAndAcknowledgesOnlyAfterBands() {
+        try (var host = InMemoryTimelineHost.start(published::add).configureExecution()) {
+            var game = UUID.randomUUID();
+            var actor = UUID.randomUUID();
+            var delivery = host.delivery();
+            var mode = Map.of("gameId", game, "actionMode", "TWO_SLOT");
+            delivery.accept(GameEventRecords.envelope(game, "RoundActionModeSelected", UUID.randomUUID(), mode));
+            delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, List.of(actor)));
+            delivery.accept(GameEventRecords.threeOutcomeEventDrawn(
+                    game,
+                    UUID.randomUUID(),
+                    1,
+                    UUID.randomUUID(),
+                    UUID.randomUUID(),
+                    40,
+                    UUID.randomUUID(),
+                    30,
+                    UUID.randomUUID(),
+                    30));
+            var close = GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 1);
+            delivery.accept(close);
+            delivery.accept(close);
+            assertThat(host.bean(RoundHandoffPort.class)
+                            .lock(new Coordinate(game, 1, 1))
+                            .settled())
+                    .isFalse();
+            var first = request(game, actor, 1);
+            delivery.accept(first);
+            delivery.accept(first);
+            delivery.accept(request(game, actor, 1));
+            delivery.accept(request(game, actor, 2));
+            delivery.accept(request(game, actor, 2));
+            delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 2));
+            delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 2));
+            delivery.accept(request(game, actor, 2));
+            delivery.accept(request(game, actor, 3));
+            delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 3));
+            var settled = "RoundResolutionSettled";
+            await().atMost(Duration.ofSeconds(30))
+                    .untilAsserted(() -> assertThat(eventTypes(game))
+                            .containsExactly(settled, "AdjustedBandsPublished", settled, settled));
+            var acknowledgements = published.stream()
+                    .filter(event -> settled.equals(headers(event).get("eventType")))
+                    .map(event -> JSON.readValue((byte[]) event.get("payload"), Map.class))
+                    .toList();
+            for (int round = 1; round <= 3; round++) {
+                assertThat(acknowledgements.get(round - 1))
+                        .isEqualTo(Map.of(
+                                "gameId",
+                                game.toString(),
+                                "eraNumber",
+                                1,
+                                "roundNumber",
+                                round,
+                                "actionMode",
+                                "TWO_SLOT"));
+            }
+        }
+    }
+
+    private static Map<String, Object> request(UUID game, UUID actor, int round) {
+        return request(game, round, List.of(Map.of("playerId", actor)), List.of());
+    }
+
+    private static Map<String, Object> request(UUID game, int round, List<?> plans, List<?> mask) {
+        var event = GameEventRecords.envelope(
+                game,
+                "RoundResolutionRequested",
+                UUID.randomUUID(),
+                Map.of(
+                        "gameId",
+                        game,
+                        "eraNumber",
+                        1,
+                        "roundNumber",
+                        round,
+                        "actionMode",
+                        "TWO_SLOT",
+                        "plans",
+                        plans,
+                        "cancelledSlots",
+                        mask));
+        event.put("topic", "game.round-resolution");
+        return event;
     }
 
     private static UUID resolutionEventId(UUID gameId) {

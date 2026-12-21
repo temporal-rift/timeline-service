@@ -62,7 +62,7 @@ class KafkaEventFenceAdapterTest {
         when(failing.get(anyLong(), any())).thenThrow(new ExecutionException(new UnknownTopicOrPartitionException()));
         var described = mock(DescribeTopicsResult.class);
         when(described.topicNameValues()).thenReturn(Map.of(TOPIC, failing));
-        when(admin.describeTopics(List.of(TOPIC))).thenReturn(described);
+        when(admin.describeTopics(List.of(TOPIC, "game.round-resolution"))).thenReturn(described);
 
         var fence = new KafkaEventFenceAdapter(jdbc, () -> admin);
         fence.capture();
@@ -117,6 +117,6 @@ class KafkaEventFenceAdapterTest {
         when(description.partitions()).thenReturn(List.of(partitionInfo));
         var described = mock(DescribeTopicsResult.class);
         when(described.topicNameValues()).thenReturn(Map.of(TOPIC, KafkaFuture.completedFuture(description)));
-        when(admin.describeTopics(List.of(TOPIC))).thenReturn(described);
+        when(admin.describeTopics(List.of(TOPIC, "game.round-resolution"))).thenReturn(described);
     }
 }

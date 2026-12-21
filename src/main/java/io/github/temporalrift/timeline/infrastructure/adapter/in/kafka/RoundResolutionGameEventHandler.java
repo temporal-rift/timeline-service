@@ -43,6 +43,8 @@ import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 @Component
 class RoundResolutionGameEventHandler {
 
+    private static final GameEventIngestion.Spec MODE_SELECTED_SPEC =
+            new GameEventIngestion.Spec("RoundActionModeSelected", "futureevent.action-mode", 1);
     private static final GameEventIngestion.Spec CARD_PLAYED_SPEC =
             new GameEventIngestion.Spec("CardPlayed", "futureevent.card-played", 1);
     private static final GameEventIngestion.Spec SPECIAL_ACTION_PLAYED_SPEC =
@@ -140,6 +142,16 @@ class RoundResolutionGameEventHandler {
 
     @Transactional(propagation = REQUIRES_NEW)
     public void handle(Message<Object> message) {
+        ingestion.accept(message, MODE_SELECTED_SPEC).ifPresent(envelope -> {
+            var mode = GameEventPayloads.read(
+                    objectMapper, message.getPayload(), GeneratedChannelContract.RoundActionModeSelectedPayload.class);
+            if (!mode.gameId().equals(envelope.gameId())) {
+                throw new IllegalArgumentException("Action mode game mismatch");
+            }
+            if (mode.actionMode() == GeneratedChannelContract.ActionMode.TWO_SLOT) {
+                replayRoundActions.selectTwoSlot(mode.gameId());
+            }
+        });
         ingestion.accept(message, CARD_PLAYED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), CardPlayedPayload.class);
             if (payload.cardType() == null || !KNOWN_CARD_TYPES.contains(payload.cardType())) {

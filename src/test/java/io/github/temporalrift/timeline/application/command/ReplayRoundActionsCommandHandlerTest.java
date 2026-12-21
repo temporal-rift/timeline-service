@@ -24,6 +24,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -69,6 +70,10 @@ import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort.ScanEntitlement;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
@@ -117,6 +122,9 @@ class ReplayRoundActionsCommandHandlerTest {
     /** The last round a faction bet still takes effect, read when the handler replays. */
     private int factionBetLatestRound = 2;
 
+    @Mock
+    RoundHandoffPort handoffs;
+
     private ReplayRoundActionsCommandHandler handler;
     private ProcessedEventPort processedEvents = (roundId, consumer) -> true;
 
@@ -126,6 +134,7 @@ class ReplayRoundActionsCommandHandlerTest {
         lenient().when(rules.probabilityCeiling()).thenReturn(90);
         handler = new ReplayRoundActionsCommandHandler(
                 buffer,
+                handoffs,
                 (roundId, consumer) -> processedEvents.claim(roundId, consumer),
                 futureEvents,
                 eraIndex,
@@ -138,6 +147,72 @@ class ReplayRoundActionsCommandHandlerTest {
                 publisher,
                 weaverChainSaga,
                 clock);
+    }
+
+    @Test
+    void failedRoundDoesNotAcknowledgeSettlement() {
+        var eventId = UUID.randomUUID();
+        var a = UUID.randomUUID();
+        var event = drafted(eventId, outcome(a, 45), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
+        given(futureEvents.findById(eventId)).willReturn(event);
+        given(rules.pushShift(CardGrade.II)).willReturn(10);
+        receiveClosedRound(new FrozenRound(List.of(cardPlayed("PUSH", eventId, null, a)), Set.of()));
+        then(publisher).should().publish(argThat(envelope -> envelope.payload() instanceof ResolutionFailed));
+        then(publisher).shouldHaveNoMoreInteractions();
+    }
+
+    @Test
+    void amplifyFindsTheCardEvenWhenTheDeclarationSortsFirst() {
+        var eventId = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var event = drafted(eventId, outcome(y, 40), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 30));
+        given(futureEvents.findById(eventId)).willReturn(event);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        given(rules.amplifyMultiplier(CardGrade.II)).willReturn(2.0);
+        var push = cardPlayedByGraded(actor, "PUSH", CardGrade.I, eventId, null, y);
+        var amplify = playerTargetedCard(UUID.randomUUID(), "AMPLIFY", CardGrade.II, actor, null);
+        receiveClosedRound(new FrozenRound(List.of(amplify, rally(actor, eventId, y), push), Set.of()));
+        assertThat(probabilityOf(event, y)).isEqualTo(60);
+    }
+
+    @Test
+    void rallyBoostsOnlyTheOtherPlayersPush() {
+        var eventId = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var event = drafted(eventId, outcome(y, 40), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 30));
+        given(futureEvents.findById(eventId)).willReturn(event);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        given(rules.rallyMultiplier()).willReturn(1.5);
+        var own = cardPlayedByGraded(actor, "PUSH", CardGrade.I, eventId, null, y);
+        var ally = cardPlayedByGraded(UUID.randomUUID(), "PUSH", CardGrade.I, eventId, null, y);
+        receiveClosedRound(new FrozenRound(List.of(own, rally(actor, eventId, y), ally), Set.of()));
+        assertThat(probabilityOf(event, y)).isEqualTo(65);
+    }
+
+    @Test
+    void cancelledReweaveKeepsTheIndependentPushOnItsSubmittedOutcome() {
+        var eventId = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var weaver = UUID.randomUUID();
+        var event = drafted(eventId, outcome(y, 40), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 30));
+        given(futureEvents.findById(eventId)).willReturn(event);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        var push = cardPlayedByGraded(weaver, "PUSH", CardGrade.I, eventId, null, y);
+        var reweave = specialActionBy(weaver, "REWEAVE", eventId, y);
+        receiveClosedRound(new FrozenRound(List.of(reweave, push), Set.of(reweave.envelopeEventId())));
+        then(weaverChainSaga).shouldHaveNoInteractions();
+        assertThat(probabilityOf(event, y)).isEqualTo(50);
+    }
+
+    private void receiveClosedRound(FrozenRound round) {
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close(), Handoff.SETTLED);
+        handler.receive(key, round);
+        handler.receive(key, round);
+        then(handoffs).should().save(key, Handoff.SETTLED);
+        then(buffer).shouldHaveNoInteractions();
     }
 
     @Test

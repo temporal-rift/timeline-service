@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -31,6 +32,7 @@ import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
+import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.futureevent.ErasureRedistribution;
@@ -51,6 +53,10 @@ import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
@@ -125,6 +131,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private static final Set<String> DIRECT_TRANSFER_TYPES = Set.of(CARD_TYPE_PUSH, CARD_TYPE_SWING);
 
     private final RoundActionBufferPort buffer;
+    private final RoundHandoffPort handoffs;
     private final ProcessedEventPort processedEvents;
     private final FutureEventRepository futureEvents;
     private final FutureEventEraIndexPort eraIndex;
@@ -140,6 +147,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     ReplayRoundActionsCommandHandler(
             RoundActionBufferPort buffer,
+            RoundHandoffPort handoffs,
             ProcessedEventPort processedEvents,
             FutureEventRepository futureEvents,
             FutureEventEraIndexPort eraIndex,
@@ -153,6 +161,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             WeaverChainSagaUseCase weaverChainSaga,
             Clock clock) {
         this.buffer = buffer;
+        this.handoffs = handoffs;
         this.processedEvents = processedEvents;
         this.futureEvents = futureEvents;
         this.eraIndex = eraIndex;
@@ -169,34 +178,77 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     @Override
     @Transactional
+    public void selectTwoSlot(UUID gameId) {
+        handoffs.selectTwoSlot(gameId);
+    }
+
+    @Override
+    @Transactional
+    public void receive(Coordinate coordinate, FrozenRound input) {
+        advance(coordinate, state -> state.receive(input));
+    }
+
+    private void advance(Coordinate coordinate, UnaryOperator<Handoff> transition) {
+        var current = handoffs.lock(coordinate);
+        var next = transition.apply(current);
+        if (next.ready()) {
+            var gameId = coordinate.gameId();
+            if (settle(gameId, coordinate.eraNumber(), coordinate.roundNumber(), next.input())) {
+                publisher.publish(TimelineEventEnvelope.create(
+                        gameId,
+                        ERA_AGGREGATE_TYPE,
+                        gameId,
+                        TimelineEventEnvelope.SCHEMA_VERSION_V1,
+                        new RoundResolutionSettled(gameId, coordinate.eraNumber(), coordinate.roundNumber()),
+                        clock));
+            }
+            handoffs.save(coordinate, Handoff.SETTLED);
+        } else if (current != next) {
+            handoffs.save(coordinate, next);
+        }
+    }
+
+    @Override
+    @Transactional
     public void replay(UUID gameId, int eraNumber, int roundNumber) {
+        if (handoffs.isTwoSlot(gameId)) {
+            advance(new Coordinate(gameId, eraNumber, roundNumber), Handoff::close);
+            return;
+        }
         var roundId =
                 UUID.nameUUIDFromBytes((gameId + "/" + eraNumber + "/" + roundNumber).getBytes(StandardCharsets.UTF_8));
         if (!processedEvents.claim(roundId, "futureevent.round-replay")) {
             return;
         }
+        var actions = buffer.findByRound(gameId, eraNumber, roundNumber).stream()
+                .sorted(SIMULTANEOUS_ORDER)
+                .toList();
+        settle(
+                gameId,
+                eraNumber,
+                roundNumber,
+                new FrozenRound(actions, computeNullifyCancellations(actions, indexActionsByPlayer(actions))));
+    }
+
+    private boolean settle(UUID gameId, int eraNumber, int roundNumber, FrozenRound input) {
         var events = new ReplayEvents();
-        var actions = buffer.findByRound(gameId, eraNumber, roundNumber);
-        if (!actions.isEmpty()) {
-            replayActions(gameId, eraNumber, roundNumber, actions, events);
-        }
+        boolean valid = input.actions().isEmpty() || replayActions(gameId, eraNumber, roundNumber, input, events);
         // Every round close republishes current state for entitlements earned in an earlier round, including a
         // round with no buffered actions at all.
         publishScanReveals(gameId, eraNumber, roundNumber, events);
         if (roundNumber == 2) {
             publishBandedProbability(gameId, eraNumber, events);
         }
+        return valid;
     }
 
-    private void replayActions(
-            UUID gameId, int eraNumber, int roundNumber, List<BufferedAction> actions, ReplayEvents events) {
-        var submitted = actions.stream().sorted(SIMULTANEOUS_ORDER).toList();
+    private boolean replayActions(UUID gameId, int eraNumber, int roundNumber, FrozenRound input, ReplayEvents events) {
+        var submitted = input.actions().stream().sorted(SIMULTANEOUS_ORDER).toList();
         var byEnvelopeId = submitted.stream().collect(Collectors.toMap(BufferedAction::envelopeEventId, a -> a));
-        var selectedActionByPlayer = indexActionsByPlayer(submitted);
-
-        var cancelled = computeNullifyCancellations(submitted, selectedActionByPlayer);
+        var cancelled = input.cancelled();
         var sorted = excludeStalledTargets(submitted, cancelled, events);
-        var eligibleActionByPlayer = indexActionsByPlayer(sorted);
+        var eligibleActionByPlayer = indexActionsByPlayer(
+                sorted.stream().filter(a -> a.kind() == ActionKind.CARD_PLAYED).toList());
 
         if (roundNumber == 1) {
             applyTier(
@@ -233,7 +285,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var mimics = resolveMimicTargets(submitted, cancelled);
         // Defensive, not just relying on the producer-side invariant that RALLY is only ever buffered into
         // round 1 — even if a RALLY entry somehow reached another round's buffer, it would not be consulted.
-        var rallyDeclaredOutcomes = roundNumber == 1 ? resolveRallyDeclaredOutcomes(sorted, cancelled) : Set.<UUID>of();
+        var rallies = roundNumber == 1 ? resolveRallies(sorted, cancelled) : List.<BufferedAction>of();
 
         var effectsByEvent = new LinkedHashMap<UUID, List<RoundEffect>>();
         mimics.forEach((mimic, transfer) -> transfer.filter(_ -> events.find(mimic.targetEventId())
@@ -241,9 +293,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                         .isPresent())
                 .ifPresent(correlated -> effectsByEvent
                         .computeIfAbsent(mimic.targetEventId(), _ -> new ArrayList<>())
-                        .add(mimicEffect(mimic, correlated, rallyDeclaredOutcomes))));
+                        .add(mimicEffect(mimic, correlated, rallies))));
         for (var thread : acceptedThreads) {
-            var effect = threadEffect(thread, rallyDeclaredOutcomes);
+            var effect = threadEffect(thread, rallies);
             if (effect.isEmpty()) {
                 continue;
             }
@@ -265,7 +317,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                                     corruptTargets.containsKey(a.envelopeEventId()),
                                     amplifyMultipliers.getOrDefault(a.envelopeEventId(), 1.0),
                                     redirectedActions.contains(a.envelopeEventId()),
-                                    rallyDeclaredOutcomes)));
+                                    rallies)));
         }
 
         var touchedEventIds = new LinkedHashSet<UUID>();
@@ -281,9 +333,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 gameId, eraNumber, roundNumber, byEnvelopeId, corruptTargets, tookEffectEnvelopeIds);
         publishMimicResults(gameId, eraNumber, roundNumber, mimics, tookEffectEnvelopeIds);
 
-        validateSums(gameId, eraNumber, touchedEventIds, events);
+        boolean valid = validateSums(gameId, eraNumber, touchedEventIds, events);
 
         resolveScanEntitlements(gameId, eraNumber, sorted, cancelled, events);
+        return valid;
     }
 
     /** Capture the earlier-round lock before any tier runs; a same-round Stall must not suppress its peers. */
@@ -721,10 +774,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * {@code CORRUPT}. A copy landing on a Rally-declared outcome is boosted identically to an ordinary card because
      * Rally and Momentum share the same direct-transfer eligibility.
      */
-    private RoundEffect mimicEffect(BufferedAction mimic, BufferedAction correlated, Set<UUID> rallyDeclaredOutcomes) {
+    private RoundEffect mimicEffect(BufferedAction mimic, BufferedAction correlated, List<BufferedAction> rallies) {
         var kind = ShiftKind.valueOf(correlated.cardType());
         int magnitude = rallyAdjustedMagnitude(
-                rallyDeclaredOutcomes, kind, correlated.targetOutcomeId(), baseMagnitude(kind, correlated.grade()));
+                rallies, mimic, kind, correlated.targetOutcomeId(), baseMagnitude(kind, correlated.grade()));
         return new RoundEffect(
                 mimic.envelopeEventId(),
                 new SimultaneousShift(
@@ -748,9 +801,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * A zero effective magnitude contributes no shift: the pending link still opens, but nothing joins the
      * round's simultaneous tier for it.
      */
-    private Optional<RoundEffect> threadEffect(BufferedAction thread, Set<UUID> rallyDeclaredOutcomes) {
-        int magnitude = rallyAdjustedMagnitude(
-                rallyDeclaredOutcomes, ShiftKind.PUSH, thread.targetOutcomeId(), rules.threadShift());
+    private Optional<RoundEffect> threadEffect(BufferedAction thread, List<BufferedAction> rallies) {
+        int magnitude =
+                rallyAdjustedMagnitude(rallies, thread, ShiftKind.PUSH, thread.targetOutcomeId(), rules.threadShift());
         if (magnitude == 0) {
             return Optional.empty();
         }
@@ -759,18 +812,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 new SimultaneousShift(new ProbabilityShift.Push(thread.targetOutcomeId()), magnitude)));
     }
 
-    /**
-     * Every still-live (not {@code NULLIFY}-cancelled) {@code RALLY} entry's declared outcome — a set membership
-     * check, not a per-declaration multiplier stack, so two Activists declaring the same outcome still boost a
-     * matching transfer only once. Only ever non-empty for round 1: {@code RoundResolutionGameEventHandler}
-     * buffers a {@code RALLY} declaration into
-     * round 1's own buffer unconditionally, so it can never appear in any other round's {@code sorted} list.
-     */
-    private static Set<UUID> resolveRallyDeclaredOutcomes(List<BufferedAction> sorted, Set<UUID> cancelled) {
+    private static List<BufferedAction> resolveRallies(List<BufferedAction> sorted, Set<UUID> cancelled) {
         return sorted.stream()
                 .filter(a -> isSpecial(a, SPECIAL_ACTION_RALLY) && !cancelled.contains(a.envelopeEventId()))
-                .map(BufferedAction::targetOutcomeId)
-                .collect(Collectors.toSet());
+                .toList();
     }
 
     /**
@@ -779,10 +824,17 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * declared outcome applies the configured Rally multiplier to its otherwise-determined magnitude.
      */
     private int rallyAdjustedMagnitude(
-            Set<UUID> rallyDeclaredOutcomes, ShiftKind kind, UUID destinationOutcomeId, int magnitude) {
+            List<BufferedAction> rallies,
+            BufferedAction actor,
+            ShiftKind kind,
+            UUID destinationOutcomeId,
+            int magnitude) {
         if (kind == ShiftKind.SUPPRESS
                 || kind == ShiftKind.COLLIDE
-                || !rallyDeclaredOutcomes.contains(destinationOutcomeId)) {
+                || rallies.stream()
+                        .noneMatch(rally -> !rally.playerId().equals(actor.playerId())
+                                && Objects.equals(rally.targetEventId(), actor.targetEventId())
+                                && Objects.equals(rally.targetOutcomeId(), destinationOutcomeId))) {
             return magnitude;
         }
         return (int) Math.round(magnitude * rules.rallyMultiplier());
@@ -861,7 +913,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             boolean inverted,
             double amplifierMultiplier,
             boolean redirected,
-            Set<UUID> rallyDeclaredOutcomes) {
+            List<BufferedAction> rallies) {
         var effectiveKind = effectiveKind(ShiftKind.valueOf(a.cardType()), inverted);
         var sourceOutcomeId = appliedSourceOutcomeId(effectiveKind, inverted, a);
         var submittedTargetOutcomeId = appliedTargetOutcomeId(effectiveKind, inverted, a);
@@ -870,8 +922,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 : submittedTargetOutcomeId;
         var shift = toProbabilityShift(effectiveKind, sourceOutcomeId, targetOutcomeId);
         int amplifiedMagnitude = (int) Math.round(baseMagnitude(effectiveKind, a.grade()) * amplifierMultiplier);
-        int magnitude =
-                rallyAdjustedMagnitude(rallyDeclaredOutcomes, effectiveKind, targetOutcomeId, amplifiedMagnitude);
+        int magnitude = rallyAdjustedMagnitude(rallies, a, effectiveKind, targetOutcomeId, amplifiedMagnitude);
         return new RoundEffect(a.envelopeEventId(), new SimultaneousShift(shift, magnitude));
     }
 
@@ -1037,13 +1088,15 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         });
     }
 
-    private void validateSums(UUID gameId, int eraNumber, Set<UUID> touchedEventIds, ReplayEvents events) {
+    private boolean validateSums(UUID gameId, int eraNumber, Set<UUID> touchedEventIds, ReplayEvents events) {
+        boolean valid = true;
         for (var eventId : touchedEventIds) {
             var futureEvent = events.get(eventId);
             int sum = futureEvent.outcomes().stream()
                     .mapToInt(Outcome::probability)
                     .sum();
             if (sum != 100) {
+                valid = false;
                 publisher.publish(TimelineEventEnvelope.create(
                         eventId,
                         FUTURE_EVENT_AGGREGATE_TYPE,
@@ -1053,6 +1106,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                         clock));
             }
         }
+        return valid;
     }
 
     private static boolean isDeclaration(BufferedAction a) {

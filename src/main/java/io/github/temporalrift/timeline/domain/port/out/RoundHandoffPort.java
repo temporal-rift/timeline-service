@@ -1,0 +1,44 @@
+package io.github.temporalrift.timeline.domain.port.out;
+
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+
+public interface RoundHandoffPort {
+    void selectTwoSlot(UUID gameId);
+
+    boolean isTwoSlot(UUID gameId);
+
+    /** Serializes public and restricted arrivals until the caller's transaction commits. */
+    Handoff lock(Coordinate coordinate);
+
+    void save(Coordinate coordinate, Handoff state);
+
+    record Coordinate(UUID gameId, int eraNumber, int roundNumber) {}
+
+    record FrozenRound(List<BufferedAction> actions, Set<UUID> cancelled) {
+        public FrozenRound {
+            actions = List.copyOf(actions);
+            cancelled = Set.copyOf(cancelled);
+        }
+    }
+
+    record Handoff(boolean closed, FrozenRound input, boolean settled) {
+        public static final Handoff EMPTY = new Handoff(false, null, false);
+        public static final Handoff SETTLED = new Handoff(true, null, true);
+
+        public Handoff close() {
+            return closed ? this : new Handoff(true, input, false);
+        }
+
+        public Handoff receive(FrozenRound round) {
+            return settled || input != null ? this : new Handoff(closed, round, false);
+        }
+
+        public boolean ready() {
+            return closed && input != null;
+        }
+    }
+}

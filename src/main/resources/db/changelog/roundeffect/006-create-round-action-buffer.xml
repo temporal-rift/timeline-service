@@ -61,6 +61,18 @@
       <column name="era_number"/>
       <column name="round_number"/>
     </createIndex>
+    <createTable tableName="two_slot_game">
+      <column name="game_id" type="UUID">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+    </createTable>
+    <createTable tableName="round_handoff">
+      <column name="game_id" type="UUID"><constraints nullable="false"/></column>
+      <column name="era_number" type="INT"><constraints nullable="false"/></column>
+      <column name="round_number" type="INT"><constraints nullable="false"/></column>
+      <column name="state" type="TEXT"/>
+    </createTable>
+    <addPrimaryKey tableName="round_handoff" columnNames="game_id,era_number,round_number"/>
   </changeSet>
 
 </databaseChangeLog>

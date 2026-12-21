@@ -27,7 +27,7 @@ import org.springframework.stereotype.Component;
 import io.github.temporalrift.timeline.domain.port.out.EventFence;
 
 /**
- * The source fence of a real simulation lane: the broker's end offset of every {@code game.events} partition when the
+ * The source fence of a real simulation lane: the broker's end offset of every inbound partition when the
  * open context opened. A record below that offset was already in the log before the context opened, so it belongs to
  * an earlier context or to none, even if no consumer had reached it yet.
  */
@@ -36,7 +36,7 @@ import io.github.temporalrift.timeline.domain.port.out.EventFence;
 @Profile("!in-memory")
 class KafkaEventFenceAdapter implements EventFence {
 
-    private static final String TOPIC = "game.events";
+    private static final List<String> TOPICS = List.of("game.events", "game.round-resolution");
     private static final Duration BROKER_TIMEOUT = Duration.ofSeconds(10);
     private static final String UPSERT_FENCE = """
             INSERT INTO simulation_event_fence (topic, partition_number, next_offset)
@@ -75,14 +75,16 @@ class KafkaEventFenceAdapter implements EventFence {
     public void capture() {
         try {
             var client = client();
-            var description = described(
-                    client.describeTopics(List.of(TOPIC)).topicNameValues().get(TOPIC));
+            var descriptions = client.describeTopics(TOPICS).topicNameValues();
             Map<TopicPartition, OffsetSpec> request = new HashMap<>();
-            if (description != null) {
-                description
-                        .partitions()
-                        .forEach(partition ->
-                                request.put(new TopicPartition(TOPIC, partition.partition()), OffsetSpec.latest()));
+            for (var entry : descriptions.entrySet()) {
+                var description = described(entry.getValue());
+                if (description != null) {
+                    description
+                            .partitions()
+                            .forEach(partition -> request.put(
+                                    new TopicPartition(entry.getKey(), partition.partition()), OffsetSpec.latest()));
+                }
             }
             if (!request.isEmpty()) {
                 client.listOffsets(request)
