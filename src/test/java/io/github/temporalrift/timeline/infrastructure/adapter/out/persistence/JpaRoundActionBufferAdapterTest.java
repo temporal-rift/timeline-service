@@ -69,7 +69,7 @@ class JpaRoundActionBufferAdapterTest {
         assertThat(handoffs.lock(late)).isEqualTo(Handoff.EMPTY);
         handoffs.save(late, pending);
         handoffs.retireThrough(game, 1);
-        assertThat(handoffs.lock(late).receive(input)).isEqualTo(Handoff.PROCESSED);
+        assertThat(handoffs.lock(late).receive(input)).isEqualTo(Handoff.RETIRED);
         assertThat(handoffs.lock(new Coordinate(game, 2, 1))).isEqualTo(Handoff.EMPTY);
     }
 

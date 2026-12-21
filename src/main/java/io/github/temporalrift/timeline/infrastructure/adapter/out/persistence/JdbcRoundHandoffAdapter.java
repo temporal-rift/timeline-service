@@ -54,7 +54,7 @@ class JdbcRoundHandoffAdapter implements RoundHandoffPort {
                 .query(Integer.class)
                 .single();
         if (coordinate.eraNumber() <= retired) {
-            return Handoff.PROCESSED;
+            return Handoff.RETIRED;
         }
         jdbc.sql("INSERT INTO round_handoff(game_id,era_number,round_number) VALUES (?,?,?) ON CONFLICT DO NOTHING")
                 .params(coordinate.gameId(), coordinate.eraNumber(), coordinate.roundNumber())

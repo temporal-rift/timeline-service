@@ -17,5 +17,7 @@ public interface ReplayRoundActionsUseCase {
 
     void receive(Coordinate coordinate, FrozenRound input);
 
+    void requestResolution(UUID gameId, int eraNumber);
+
     void replay(UUID gameId, int eraNumber, int roundNumber);
 }

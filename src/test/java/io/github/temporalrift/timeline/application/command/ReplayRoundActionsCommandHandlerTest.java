@@ -42,6 +42,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
+import io.github.temporalrift.timeline.application.port.in.ResolveEraUseCase;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
@@ -126,6 +127,9 @@ class ReplayRoundActionsCommandHandlerTest {
     @Mock
     RoundHandoffPort handoffs;
 
+    @Mock
+    ResolveEraUseCase resolveEra;
+
     private ReplayRoundActionsCommandHandler handler;
     private ProcessedEventPort processedEvents = (roundId, consumer) -> true;
 
@@ -136,6 +140,7 @@ class ReplayRoundActionsCommandHandlerTest {
         handler = new ReplayRoundActionsCommandHandler(
                 buffer,
                 handoffs,
+                resolveEra,
                 (roundId, consumer) -> processedEvents.claim(roundId, consumer),
                 futureEvents,
                 eraIndex,
@@ -148,6 +153,23 @@ class ReplayRoundActionsCommandHandlerTest {
                 publisher,
                 weaverChainSaga,
                 clock);
+    }
+
+    @Test
+    void settledRoundWaitsForResolutionRequestAndIgnoresFreshDuplicates() {
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, 3);
+        given(handoffs.isTwoSlot(GAME_ID)).willReturn(true);
+        given(handoffs.lock(key)).willReturn(Handoff.PROCESSED, Handoff.PROCESSED.requestResolution());
+        handler.requestResolution(GAME_ID, ERA_NUMBER);
+        handler.requestResolution(GAME_ID, ERA_NUMBER);
+        then(resolveEra).should().resolve(GAME_ID, ERA_NUMBER);
+    }
+
+    @Test
+    void legacyResolutionNeedsNoFrozenRound() {
+        handler.requestResolution(GAME_ID, ERA_NUMBER);
+        then(resolveEra).should().resolve(GAME_ID, ERA_NUMBER);
+        then(handoffs).should(never()).lock(any());
     }
 
     @Test

@@ -25,6 +25,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
+import io.github.temporalrift.timeline.application.port.in.ResolveEraUseCase;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
@@ -131,6 +132,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private static final Set<String> DIRECT_TRANSFER_TYPES = Set.of(CARD_TYPE_PUSH, CARD_TYPE_SWING);
 
     private final RoundActionBufferPort buffer;
+    private static final int FINAL_ROUND = 3;
+    private final ResolveEraUseCase resolveEra;
     private final RoundHandoffPort handoffs;
     private final ProcessedEventPort processedEvents;
     private final FutureEventRepository futureEvents;
@@ -148,6 +151,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     ReplayRoundActionsCommandHandler(
             RoundActionBufferPort buffer,
             RoundHandoffPort handoffs,
+            ResolveEraUseCase resolveEra,
             ProcessedEventPort processedEvents,
             FutureEventRepository futureEvents,
             FutureEventEraIndexPort eraIndex,
@@ -162,6 +166,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             Clock clock) {
         this.buffer = buffer;
         this.handoffs = handoffs;
+        this.resolveEra = resolveEra;
         this.processedEvents = processedEvents;
         this.futureEvents = futureEvents;
         this.eraIndex = eraIndex;
@@ -194,9 +199,22 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         advance(coordinate, state -> state.receive(input));
     }
 
+    @Override
+    @Transactional
+    public void requestResolution(UUID gameId, int eraNumber) {
+        if (handoffs.isTwoSlot(gameId)) {
+            advance(new Coordinate(gameId, eraNumber, FINAL_ROUND), Handoff::requestResolution);
+        } else {
+            resolveEra.resolve(gameId, eraNumber);
+        }
+    }
+
     private void advance(Coordinate coordinate, UnaryOperator<Handoff> transition) {
         var current = handoffs.lock(coordinate);
         var next = transition.apply(current);
+        if (next.equals(current)) {
+            return;
+        }
         if (next.ready()) {
             var gameId = coordinate.gameId();
             settle(gameId, coordinate.eraNumber(), coordinate.roundNumber(), next.input(), ReplayMode.TWO_SLOT);
@@ -207,9 +225,12 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                     TimelineEventEnvelope.SCHEMA_VERSION_V1,
                     new RoundResolutionSettled(gameId, coordinate.eraNumber(), coordinate.roundNumber()),
                     clock));
-            handoffs.save(coordinate, Handoff.PROCESSED);
-        } else if (current != next) {
-            handoffs.save(coordinate, next);
+            next = next.finish();
+        }
+        handoffs.save(coordinate, next);
+        // Either arrival can complete the pair. Both transitions hold the same round lock.
+        if (next.settled() && next.resolutionRequested()) {
+            resolveEra.resolve(coordinate.gameId(), coordinate.eraNumber());
         }
     }
 

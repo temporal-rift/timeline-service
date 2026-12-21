@@ -27,16 +27,25 @@ public interface RoundHandoffPort {
         }
     }
 
-    record Handoff(boolean closed, FrozenRound input, boolean settled) {
-        public static final Handoff EMPTY = new Handoff(false, null, false);
-        public static final Handoff PROCESSED = new Handoff(true, null, true);
+    record Handoff(boolean closed, FrozenRound input, boolean settled, boolean resolutionRequested) {
+        public static final Handoff EMPTY = new Handoff(false, null, false, false);
+        public static final Handoff PROCESSED = new Handoff(true, null, true, false);
+        public static final Handoff RETIRED = new Handoff(true, null, true, true);
+
+        public Handoff requestResolution() {
+            return resolutionRequested ? this : new Handoff(closed, input, settled, true);
+        }
+
+        public Handoff finish() {
+            return resolutionRequested ? PROCESSED.requestResolution() : PROCESSED;
+        }
 
         public Handoff close() {
-            return closed ? this : new Handoff(true, input, false);
+            return closed ? this : new Handoff(true, input, false, resolutionRequested);
         }
 
         public Handoff receive(FrozenRound round) {
-            return settled || input != null ? this : new Handoff(closed, round, false);
+            return settled || input != null ? this : new Handoff(closed, round, false, resolutionRequested);
         }
 
         public boolean ready() {

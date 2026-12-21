@@ -42,7 +42,7 @@ class InMemoryRoundHandoffAdapter implements RoundHandoffPort {
     public Handoff lock(Coordinate coordinate) {
         selectTwoSlot(coordinate.gameId());
         if (coordinate.eraNumber() <= modes.findForUpdate(coordinate.gameId()).orElseThrow()) {
-            return Handoff.PROCESSED;
+            return Handoff.RETIRED;
         }
         return rounds.findForUpdate(coordinate).orElse(Handoff.EMPTY);
     }

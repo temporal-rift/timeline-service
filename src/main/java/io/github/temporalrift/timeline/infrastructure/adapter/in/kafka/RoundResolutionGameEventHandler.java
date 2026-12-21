@@ -26,7 +26,6 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Re
 import io.github.temporalrift.timeline.application.port.in.PassParadoxResolutionUseCase;
 import io.github.temporalrift.timeline.application.port.in.PlayParadoxResolutionCardUseCase;
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
-import io.github.temporalrift.timeline.application.port.in.ResolveEraUseCase;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
@@ -108,7 +107,7 @@ class RoundResolutionGameEventHandler {
 
     private final RoundActionBufferPort buffer;
     private final ReplayRoundActionsUseCase replayRoundActions;
-    private final ResolveEraUseCase resolveEra;
+
     private final PlayParadoxResolutionCardUseCase playParadoxResolutionCard;
     private final PassParadoxResolutionUseCase passParadoxResolution;
     private final WeaverChainSagaUseCase weaverChainSaga;
@@ -120,7 +119,6 @@ class RoundResolutionGameEventHandler {
     RoundResolutionGameEventHandler(
             RoundActionBufferPort buffer,
             ReplayRoundActionsUseCase replayRoundActions,
-            ResolveEraUseCase resolveEra,
             PlayParadoxResolutionCardUseCase playParadoxResolutionCard,
             PassParadoxResolutionUseCase passParadoxResolution,
             WeaverChainSagaUseCase weaverChainSaga,
@@ -130,7 +128,7 @@ class RoundResolutionGameEventHandler {
             GameEventIngestion ingestion) {
         this.buffer = buffer;
         this.replayRoundActions = replayRoundActions;
-        this.resolveEra = resolveEra;
+
         this.playParadoxResolutionCard = playParadoxResolutionCard;
         this.passParadoxResolution = passParadoxResolution;
         this.weaverChainSaga = weaverChainSaga;
@@ -177,7 +175,7 @@ class RoundResolutionGameEventHandler {
         });
         ingestion.accept(message, RESOLUTION_STARTED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), ResolutionStartedPayload.class);
-            resolveEra.resolve(payload.gameId(), payload.eraNumber());
+            replayRoundActions.requestResolution(payload.gameId(), payload.eraNumber());
         });
         ingestion.accept(message, PARADOX_RESOLUTION_CARD_PLAYED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(
