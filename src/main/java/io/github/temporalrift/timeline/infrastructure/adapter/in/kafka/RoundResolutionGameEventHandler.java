@@ -142,16 +142,7 @@ class RoundResolutionGameEventHandler {
 
     @Transactional(propagation = REQUIRES_NEW)
     public void handle(Message<Object> message) {
-        ingestion.accept(message, MODE_SELECTED_SPEC).ifPresent(envelope -> {
-            var mode = GameEventPayloads.read(
-                    objectMapper, message.getPayload(), GeneratedChannelContract.RoundActionModeSelectedPayload.class);
-            if (!mode.gameId().equals(envelope.gameId())) {
-                throw new IllegalArgumentException("Action mode game mismatch");
-            }
-            if (mode.actionMode() == GeneratedChannelContract.ActionMode.TWO_SLOT) {
-                replayRoundActions.selectTwoSlot(mode.gameId());
-            }
-        });
+        acceptMode(message);
         ingestion.accept(message, CARD_PLAYED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), CardPlayedPayload.class);
             if (payload.cardType() == null || !KNOWN_CARD_TYPES.contains(payload.cardType())) {
@@ -226,12 +217,14 @@ class RoundResolutionGameEventHandler {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), EraEndedPayload.class);
             // Runs in this same consumer group so it can never overtake the round replay that created this
             // game/era's entitlements. Idempotent: harmless on redelivery.
+            replayRoundActions.retireThrough(payload.gameId(), payload.eraNumber());
             scanEntitlements.deleteByGameAndEra(payload.gameId(), payload.eraNumber());
         });
         ingestion.accept(message, GAME_ENDED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), GameEndedPayload.class);
             // A final game can end without a following EraEnded, so this removes whatever the last era left
             // behind too. Idempotent: harmless on redelivery.
+            replayRoundActions.retireThrough(payload.gameId(), Integer.MAX_VALUE);
             scanEntitlements.deleteByGame(payload.gameId());
             cascadeCarryForward.deleteByGame(payload.gameId());
         });
@@ -247,6 +240,19 @@ class RoundResolutionGameEventHandler {
      * payload fails loud here — routed to the dead-letter topic — instead of persisting or publishing under a
      * null game/player or an out-of-range era/round.
      */
+    private void acceptMode(Message<Object> message) {
+        ingestion.accept(message, MODE_SELECTED_SPEC).ifPresent(envelope -> {
+            var mode = GameEventPayloads.read(
+                    objectMapper, message.getPayload(), GeneratedChannelContract.RoundActionModeSelectedPayload.class);
+            if (!mode.gameId().equals(envelope.gameId())) {
+                throw new IllegalArgumentException("Action mode game mismatch");
+            }
+            if (mode.actionMode() == GeneratedChannelContract.ActionMode.TWO_SLOT) {
+                replayRoundActions.selectTwoSlot(mode.gameId());
+            }
+        });
+    }
+
     private static void requireEnvelope(SpecialActionPlayedPayload payload) {
         Objects.requireNonNull(payload.gameId(), "gameId");
         Objects.requireNonNull(payload.playerId(), "playerId");

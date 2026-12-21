@@ -63,9 +63,14 @@ class JpaRoundActionBufferAdapterTest {
         assertThat(pending.input()).isEqualTo(input);
         assertThat(pending.ready()).isFalse();
         assertThat(pending.close().ready()).isTrue();
-        handoffs.save(key, Handoff.SETTLED);
-        assertThat(handoffs.lock(key).receive(input)).isEqualTo(Handoff.SETTLED);
-        assertThat(handoffs.lock(new Coordinate(game, 1, 2))).isEqualTo(Handoff.EMPTY);
+        handoffs.save(key, Handoff.PROCESSED);
+        assertThat(handoffs.lock(key).receive(input)).isEqualTo(Handoff.PROCESSED);
+        var late = new Coordinate(game, 1, 2);
+        assertThat(handoffs.lock(late)).isEqualTo(Handoff.EMPTY);
+        handoffs.save(late, pending);
+        handoffs.retireThrough(game, 1);
+        assertThat(handoffs.lock(late).receive(input)).isEqualTo(Handoff.PROCESSED);
+        assertThat(handoffs.lock(new Coordinate(game, 2, 1))).isEqualTo(Handoff.EMPTY);
     }
 
     @Autowired

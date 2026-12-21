@@ -49,6 +49,7 @@
       <column name="status"/>
       <column name="seq"/>
     </createIndex>
+    <sql>CREATE INDEX ix_outbox_unfinished ON outbox_events (message_key, seq) WHERE status &lt;&gt; 'SENT'</sql>
   </changeSet>
 
 </databaseChangeLog>

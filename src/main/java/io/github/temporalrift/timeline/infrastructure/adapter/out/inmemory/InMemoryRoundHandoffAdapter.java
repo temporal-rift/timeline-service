@@ -10,7 +10,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 @Component
 @Profile("in-memory")
 class InMemoryRoundHandoffAdapter implements RoundHandoffPort {
-    private final Table<UUID, Boolean> modes;
+    private final Table<UUID, Integer> modes;
     private final Table<Coordinate, Handoff> rounds;
 
     InMemoryRoundHandoffAdapter(InMemoryDatabase database) {
@@ -20,7 +20,7 @@ class InMemoryRoundHandoffAdapter implements RoundHandoffPort {
 
     @Override
     public void selectTwoSlot(UUID gameId) {
-        modes.insertIfAbsent(gameId, true);
+        modes.insertIfAbsent(gameId, 0);
     }
 
     @Override
@@ -29,7 +29,20 @@ class InMemoryRoundHandoffAdapter implements RoundHandoffPort {
     }
 
     @Override
+    public void retireThrough(UUID gameId, int eraNumber) {
+        modes.findForUpdate(gameId).ifPresent(retired -> modes.put(gameId, Math.max(retired, eraNumber)));
+        rounds.entries(row -> true).stream()
+                .map(entry -> entry.getKey())
+                .filter(key -> key.gameId().equals(gameId) && key.eraNumber() <= eraNumber)
+                .forEach(rounds::remove);
+    }
+
+    @Override
     public Handoff lock(Coordinate coordinate) {
+        selectTwoSlot(coordinate.gameId());
+        if (coordinate.eraNumber() <= modes.findForUpdate(coordinate.gameId()).orElseThrow()) {
+            return Handoff.PROCESSED;
+        }
         return rounds.findForUpdate(coordinate).orElse(Handoff.EMPTY);
     }
 

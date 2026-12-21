@@ -4,18 +4,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -29,7 +30,7 @@ import tools.jackson.databind.json.JsonMapper;
 @ExtendWith(MockitoExtension.class)
 class OutboxRelayTest {
 
-    @Mock
+    @Mock(answer = Answers.CALLS_REAL_METHODS)
     OutboxEventJpaRepository repository;
 
     @Mock
@@ -42,49 +43,36 @@ class OutboxRelayTest {
     OutboxRelay relay;
 
     @Test
-    @DisplayName("claim succeeds — sends to Kafka and marks SENT")
-    void relay_claimSucceeds_sendsAndMarksSent() {
-        var id = UUID.randomUUID();
-        var row = OutboxEventEntity.pending(id, "timeline.events", "game-1", "{}", "{}", Instant.now());
-        given(repository.findByStatusOrderBySeqAsc(OutboxStatus.PENDING)).willReturn(List.of(row));
-        given(repository.compareAndSetStatus(id, OutboxStatus.PENDING, OutboxStatus.SENDING))
-                .willReturn(1);
-
+    void confirmedSendMarksTheLockedRowSent() {
+        var row = pending("{}");
+        given(repository.unfinishedIds()).willReturn(List.of(row.id()));
+        given(repository.lockHead(row.id())).willReturn(Optional.of(row));
+        given(kafkaTemplate.send(any(Message.class))).willReturn(CompletableFuture.completedFuture(null));
         relay.relay();
-
-        then(kafkaTemplate).should().send(any(Message.class));
-        then(repository).should().compareAndSetStatus(id, OutboxStatus.SENDING, OutboxStatus.SENT);
+        assertThat(row.status()).isEqualTo(OutboxStatus.SENT);
     }
 
     @Test
-    @DisplayName("claim fails (already claimed elsewhere) — never sends")
-    void relay_claimFails_doesNotSend() {
+    void lockedOrOutOfOrderRowsCannotSend() {
         var id = UUID.randomUUID();
-        var row = OutboxEventEntity.pending(id, "timeline.events", "game-1", "{}", "{}", Instant.now());
-        given(repository.findByStatusOrderBySeqAsc(OutboxStatus.PENDING)).willReturn(List.of(row));
-        given(repository.compareAndSetStatus(id, OutboxStatus.PENDING, OutboxStatus.SENDING))
-                .willReturn(0);
-
+        given(repository.unfinishedIds()).willReturn(List.of(id));
+        given(repository.lockHead(id)).willReturn(Optional.empty());
         relay.relay();
-
-        then(kafkaTemplate).should(never()).send(any(Message.class));
-        then(repository).should(never()).compareAndSetStatus(id, OutboxStatus.SENDING, OutboxStatus.SENT);
+        then(kafkaTemplate).shouldHaveNoInteractions();
     }
 
     @Test
-    @DisplayName("building the message fails (bad stored JSON) — reverts to PENDING, not stuck SENDING")
-    void relay_messageBuildFails_revertsToPending() {
-        var id = UUID.randomUUID();
-        var row = OutboxEventEntity.pending(id, "timeline.events", "game-1", "not-json", "{}", Instant.now());
-        given(repository.findByStatusOrderBySeqAsc(OutboxStatus.PENDING)).willReturn(List.of(row));
-        given(repository.compareAndSetStatus(id, OutboxStatus.PENDING, OutboxStatus.SENDING))
-                .willReturn(1);
-
+    void malformedRowRemainsUnfinished() {
+        var row = pending("not-json");
+        given(repository.unfinishedIds()).willReturn(List.of(row.id()));
+        given(repository.lockHead(row.id())).willReturn(Optional.of(row));
         relay.relay();
+        then(kafkaTemplate).shouldHaveNoInteractions();
+        assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+    }
 
-        then(kafkaTemplate).should(never()).send(any(Message.class));
-        then(repository).should().compareAndSetStatus(id, OutboxStatus.SENDING, OutboxStatus.PENDING);
-        then(repository).should(never()).compareAndSetStatus(id, OutboxStatus.SENDING, OutboxStatus.SENT);
+    private static OutboxEventEntity pending(String headers) {
+        return OutboxEventEntity.pending(UUID.randomUUID(), "timeline.events", "game-1", headers, "{}", Instant.EPOCH);
     }
 
     @Test
@@ -96,10 +84,9 @@ class OutboxRelayTest {
                 {"gameId":"%s","eraNumber":1,"eventId":"%s","winningOutcomeId":"%s",\
                 "finalProbabilities":[],"consequentialErasures":["%s"]}""";
         var payload = template.formatted(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), erased);
-        var row = OutboxEventEntity.pending(id, "timeline.events", "game-1", "{}", payload, Instant.now());
-        given(repository.findByStatusOrderBySeqAsc(OutboxStatus.PENDING)).willReturn(List.of(row));
-        given(repository.compareAndSetStatus(id, OutboxStatus.PENDING, OutboxStatus.SENDING))
-                .willReturn(1);
+        var row = OutboxEventEntity.pending(id, "timeline.events", "game-1", "{}", payload, Instant.EPOCH);
+        given(repository.unfinishedIds()).willReturn(List.of(id));
+        given(repository.lockHead(id)).willReturn(Optional.of(row));
         given(kafkaTemplate.send(any(Message.class)))
                 .willThrow(new IllegalStateException("broker unavailable"))
                 .willReturn(CompletableFuture.completedFuture(null));
@@ -114,24 +101,6 @@ class OutboxRelayTest {
         Map<Object, Object> retried =
                 Map.copyOf((Map<?, ?>) sent.getAllValues().get(1).getPayload());
         assertThat(retried).isEqualTo(first).containsEntry("consequentialErasures", List.of(erased.toString()));
-        then(repository).should().compareAndSetStatus(id, OutboxStatus.SENDING, OutboxStatus.SENT);
-    }
-
-    @Test
-    @DisplayName("an earlier row fails — sweep stops there, a later PENDING row is never attempted")
-    void relay_earlierRowFails_stopsSweepBeforeLaterRow() {
-        var firstId = UUID.randomUUID();
-        var secondId = UUID.randomUUID();
-        var first = OutboxEventEntity.pending(firstId, "timeline.events", "game-1", "not-json", "{}", Instant.now());
-        var second = OutboxEventEntity.pending(secondId, "timeline.events", "game-1", "{}", "{}", Instant.now());
-        given(repository.findByStatusOrderBySeqAsc(OutboxStatus.PENDING)).willReturn(List.of(first, second));
-        given(repository.compareAndSetStatus(firstId, OutboxStatus.PENDING, OutboxStatus.SENDING))
-                .willReturn(1);
-
-        relay.relay();
-
-        then(repository).should().compareAndSetStatus(firstId, OutboxStatus.SENDING, OutboxStatus.PENDING);
-        then(repository).should(never()).compareAndSetStatus(secondId, OutboxStatus.PENDING, OutboxStatus.SENDING);
-        then(kafkaTemplate).should(never()).send(any(Message.class));
+        assertThat(row.status()).isEqualTo(OutboxStatus.SENT);
     }
 }

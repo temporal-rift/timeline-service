@@ -1,32 +1,34 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.outbox;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 interface OutboxEventJpaRepository extends JpaRepository<OutboxEventEntity, UUID> {
+    @Query(value = "SELECT id FROM outbox_events WHERE status <> 'SENT' ORDER BY seq", nativeQuery = true)
+    List<UUID> unfinishedIds();
 
-    List<OutboxEventEntity> findByStatusOrderBySeqAsc(OutboxStatus status);
+    @Query(value = """
+            SELECT candidate.* FROM outbox_events candidate
+            WHERE candidate.id = :id AND candidate.status <> 'SENT'
+              AND NOT EXISTS (
+                  SELECT 1 FROM outbox_events earlier
+                  WHERE earlier.message_key = candidate.message_key
+                    AND earlier.seq < candidate.seq AND earlier.status <> 'SENT'
+              )
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    Optional<OutboxEventEntity> lockHead(@Param("id") UUID id);
 
-    /**
-     * Atomic conditional claim, mirroring this repo's other compare-and-set transitions
-     * (processed_events insert-first claim, reconnect-saga status transitions): only the caller that
-     * flips {@code expectedStatus} to {@code newStatus} may act on the row.
-     *
-     * <p>{@code @Transactional} lives here, not on {@code OutboxRelay}'s calling methods — those call
-     * this repository method via {@code this.claim(...)}-style self-invocation from {@code relay()},
-     * which bypasses Spring's proxy-based transaction advice entirely.
-     */
-    @Modifying
+    /** A crash releases the claim. A broker-confirmed send may repeat with the same event ID. */
     @Transactional
-    @Query("UPDATE OutboxEventEntity e SET e.status = :newStatus " + "WHERE e.id = :id AND e.status = :expectedStatus")
-    int compareAndSetStatus(
-            @Param("id") UUID id,
-            @Param("expectedStatus") OutboxStatus expectedStatus,
-            @Param("newStatus") OutboxStatus newStatus);
+    default void relayIfFirst(UUID id, Predicate<OutboxEventEntity> send) {
+        lockHead(id).filter(send).ifPresent(OutboxEventEntity::markSent);
+    }
 }

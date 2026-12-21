@@ -13,6 +13,8 @@ public interface ReplayRoundActionsUseCase {
 
     void selectTwoSlot(UUID gameId);
 
+    void retireThrough(UUID gameId, int eraNumber);
+
     void receive(Coordinate coordinate, FrozenRound input);
 
     void replay(UUID gameId, int eraNumber, int roundNumber);

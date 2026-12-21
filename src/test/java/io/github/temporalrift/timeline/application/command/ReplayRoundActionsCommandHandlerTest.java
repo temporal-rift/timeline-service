@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.application.command;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -156,9 +157,27 @@ class ReplayRoundActionsCommandHandlerTest {
         var event = drafted(eventId, outcome(a, 45), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
         given(futureEvents.findById(eventId)).willReturn(event);
         given(rules.pushShift(CardGrade.II)).willReturn(10);
-        receiveClosedRound(new FrozenRound(List.of(cardPlayed("PUSH", eventId, null, a)), Set.of()));
-        then(publisher).should().publish(argThat(envelope -> envelope.payload() instanceof ResolutionFailed));
-        then(publisher).shouldHaveNoMoreInteractions();
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        var input = new FrozenRound(List.of(cardPlayed("PUSH", eventId, null, a)), Set.of());
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        assertThatThrownBy(() -> handler.receive(key, input)).isInstanceOf(IllegalStateException.class);
+        then(handoffs).should(never()).save(any(), any());
+        then(publisher).shouldHaveNoInteractions();
+    }
+
+    @Test
+    void legacyRallyRetainsDestinationOnlyMatching() {
+        var eventId = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var event = drafted(eventId, outcome(y, 40), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 30));
+        given(futureEvents.findById(eventId)).willReturn(event);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        given(rules.rallyMultiplier()).willReturn(1.5);
+        var own = cardPlayedByGraded(actor, "PUSH", CardGrade.I, eventId, null, y);
+        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(List.of(own, rally(actor, eventId, y)));
+        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        assertThat(probabilityOf(event, y)).isEqualTo(55);
     }
 
     @Test
@@ -208,10 +227,10 @@ class ReplayRoundActionsCommandHandlerTest {
 
     private void receiveClosedRound(FrozenRound round) {
         var key = new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close(), Handoff.SETTLED);
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close(), Handoff.PROCESSED);
         handler.receive(key, round);
         handler.receive(key, round);
-        then(handoffs).should().save(key, Handoff.SETTLED);
+        then(handoffs).should().save(key, Handoff.PROCESSED);
         then(buffer).shouldHaveNoInteractions();
     }
 

@@ -65,6 +65,7 @@
       <column name="game_id" type="UUID">
         <constraints primaryKey="true" nullable="false"/>
       </column>
+      <column name="retired_through" type="INT" defaultValueNumeric="0"><constraints nullable="false"/></column>
     </createTable>
     <createTable tableName="round_handoff">
       <column name="game_id" type="UUID"><constraints nullable="false"/></column>

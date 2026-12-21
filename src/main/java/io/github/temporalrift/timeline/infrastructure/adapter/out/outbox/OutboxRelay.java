@@ -13,15 +13,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
-/**
- * Periodic sweep that relays {@code PENDING} {@code outbox_events} rows to Kafka, one instance-local
- * sweep per {@code game.timers}-style interval. Never publishes to
- * Kafka inside the same transaction as the claim or the mark-sent step — each is its own short,
- * independently-committed transaction (on {@link OutboxEventJpaRepository#compareAndSetStatus}, not here
- * — {@code @Transactional} on this class's own methods would be silently ineffective for calls made from
- * {@link #relay()} via self-invocation, since that bypasses Spring's proxy-based transaction advice),
- * with the actual send happening between them.
- */
+/** Each send holds only the oldest unfinished row of its game until confirmation. */
 @Component
 @Profile("!in-memory")
 class OutboxRelay {
@@ -43,21 +35,8 @@ class OutboxRelay {
 
     @Scheduled(fixedDelay = 1000)
     void relay() {
-        for (var row : repository.findByStatusOrderBySeqAsc(OutboxStatus.PENDING)) {
-            if (repository.compareAndSetStatus(row.id(), OutboxStatus.PENDING, OutboxStatus.SENDING) == 1) {
-                if (send(row)) {
-                    repository.compareAndSetStatus(row.id(), OutboxStatus.SENDING, OutboxStatus.SENT);
-                } else {
-                    // Revert so the next sweep retries, instead of leaving the row stuck SENDING on a
-                    // send failure Kafka itself reported (as opposed to a relay crash mid-flight, which
-                    // is an accepted stuck-row risk). Stop this sweep here rather
-                    // than continuing to later rows: seq order is the only thing that keeps
-                    // ProbabilityStateCalculated ahead of its OutcomeApplied, and publishing a later row
-                    // while an earlier one is queued for retry would violate that.
-                    repository.compareAndSetStatus(row.id(), OutboxStatus.SENDING, OutboxStatus.PENDING);
-                    return;
-                }
-            }
+        for (var id : repository.unfinishedIds()) {
+            repository.relayIfFirst(id, this::send);
         }
     }
 

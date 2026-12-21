@@ -9,6 +9,8 @@ import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.Buf
 public interface RoundHandoffPort {
     void selectTwoSlot(UUID gameId);
 
+    void retireThrough(UUID gameId, int eraNumber);
+
     boolean isTwoSlot(UUID gameId);
 
     /** Serializes public and restricted arrivals until the caller's transaction commits. */
@@ -27,7 +29,7 @@ public interface RoundHandoffPort {
 
     record Handoff(boolean closed, FrozenRound input, boolean settled) {
         public static final Handoff EMPTY = new Handoff(false, null, false);
-        public static final Handoff SETTLED = new Handoff(true, null, true);
+        public static final Handoff PROCESSED = new Handoff(true, null, true);
 
         public Handoff close() {
             return closed ? this : new Handoff(true, input, false);

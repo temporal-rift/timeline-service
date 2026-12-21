@@ -36,7 +36,26 @@ class JdbcRoundHandoffAdapter implements RoundHandoffPort {
     }
 
     @Override
+    public void retireThrough(UUID gameId, int eraNumber) {
+        jdbc.sql("UPDATE two_slot_game SET retired_through=GREATEST(retired_through,?) WHERE game_id=?")
+                .params(eraNumber, gameId)
+                .update();
+        jdbc.sql("DELETE FROM round_handoff WHERE game_id=? AND era_number<=?")
+                .params(gameId, eraNumber)
+                .update();
+    }
+
+    @Override
     public Handoff lock(Coordinate coordinate) {
+        // A restricted request can precede the public mode selection. Serialize cleanup with both.
+        selectTwoSlot(coordinate.gameId());
+        int retired = jdbc.sql("SELECT retired_through FROM two_slot_game WHERE game_id=? FOR UPDATE")
+                .param(coordinate.gameId())
+                .query(Integer.class)
+                .single();
+        if (coordinate.eraNumber() <= retired) {
+            return Handoff.PROCESSED;
+        }
         jdbc.sql("INSERT INTO round_handoff(game_id,era_number,round_number) VALUES (?,?,?) ON CONFLICT DO NOTHING")
                 .params(coordinate.gameId(), coordinate.eraNumber(), coordinate.roundNumber())
                 .update();
