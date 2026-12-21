@@ -83,6 +83,18 @@ class SimulationPersistenceAdaptersTest {
     }
 
     @Test
+    void discardLocksTheOutboxBeforeClaimsEvenWhenCatalogOrderIsReversed() {
+        BDDMockito.given(jdbc.sql(ArgumentMatchers.contains("pg_tables"))
+                        .query(String.class)
+                        .list())
+                .willReturn(List.of("outbox_delivery_claim", "outbox_events"));
+
+        new GameplayDiscardAdapter(jdbc).discardAll();
+
+        verify(jdbc).sql("TRUNCATE TABLE \"outbox_events\", \"outbox_delivery_claim\" RESTART IDENTITY CASCADE");
+    }
+
+    @Test
     @DisplayName("the execution probe counts unrelayed outbox records")
     void outbox_countsIncompletePublications() {
         BDDMockito.given(jdbc.sql(ArgumentMatchers.anyString())

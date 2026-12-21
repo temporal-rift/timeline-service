@@ -158,7 +158,7 @@ class JpaPortContractTest
         jdbcTemplate.execute("TRUNCATE TABLE simulation_seat, simulation_execution, simulation_clock_operation, "
                 + "simulation_closed_execution, simulation_closed_game, simulation_event_fence, "
                 + "game_membership, processed_events, paradox_resolution_phase, "
-                + "round_handoff, round_game_state, outbox_delivery_claim, outbox_events");
+                + "round_handoff, round_game_state, outbox_events, outbox_delivery_claim");
     }
 
     @Override
