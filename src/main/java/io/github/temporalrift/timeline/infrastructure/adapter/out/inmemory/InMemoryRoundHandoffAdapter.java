@@ -1,5 +1,6 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.inmemory;
 
+import java.util.Map.Entry;
 import java.util.UUID;
 
 import org.springframework.context.annotation.Profile;
@@ -32,7 +33,7 @@ class InMemoryRoundHandoffAdapter implements RoundHandoffPort {
     public void retireThrough(UUID gameId, int eraNumber) {
         modes.findForUpdate(gameId).ifPresent(retired -> modes.put(gameId, Math.max(retired, eraNumber)));
         rounds.entries(row -> true).stream()
-                .map(entry -> entry.getKey())
+                .map(Entry::getKey)
                 .filter(key -> key.gameId().equals(gameId) && key.eraNumber() <= eraNumber)
                 .forEach(rounds::remove);
     }
