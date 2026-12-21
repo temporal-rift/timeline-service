@@ -1,22 +1,39 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.outbox;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.ProducerFencedException;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.kafka.core.DefaultKafkaProducerFactory;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.support.KafkaHeaders;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.kafka.KafkaContainer;
 
 import io.github.temporalrift.timeline.TestcontainersConfiguration;
 import io.github.temporalrift.timeline.TimelineServiceApplication;
@@ -35,6 +52,89 @@ class OutboxOrderingTest {
 
     @Autowired
     TransactionTemplate transactions;
+
+    @Autowired
+    KafkaContainer kafka;
+
+    @Test
+    void replacementFencesOwnerPausedAfterTheOwnershipCheck() throws Exception {
+        var game = UUID.randomUUID().toString();
+        var reveal = enqueue(game);
+        enqueue(game);
+        var paused = repository.claimNext().orElseThrow();
+        var config = Map.<String, Object>of(
+                "bootstrap.servers",
+                kafka.getBootstrapServers(),
+                "key.serializer",
+                StringSerializer.class,
+                "value.serializer",
+                StringSerializer.class);
+        var factory = new DefaultKafkaProducerFactory<String, Object>(config);
+        var template = new KafkaTemplate<>(factory);
+        var replacement = new FencedOutboxPublisher(template, repository);
+        var delayed = mock(OutboxEventJpaRepository.class);
+        var stale = new FencedOutboxPublisher(template, delayed);
+        var head = MessageBuilder.withPayload("H")
+                .setHeader(KafkaHeaders.KEY, game)
+                .build();
+        var next = MessageBuilder.withPayload("N")
+                .setHeader(KafkaHeaders.KEY, game)
+                .build();
+        when(delayed.owns(reveal, paused.token())).thenAnswer(invocation -> {
+            assertThat(repository.owns(reveal, paused.token())).isTrue();
+            jdbc.sql("UPDATE outbox_delivery_claim SET expires_at=CURRENT_TIMESTAMP WHERE event_id=?")
+                    .param(reveal)
+                    .update();
+            var retry = repository.claimNext().orElseThrow();
+            assertThat(replacement.send(retry, head)).isTrue();
+            assertThat(repository.confirm(retry)).isTrue();
+            var successor = repository.claimNext().orElseThrow();
+            assertThat(replacement.send(successor, next)).isTrue();
+            assertThat(repository.confirm(successor)).isTrue();
+            return true;
+        });
+        assertThatThrownBy(() -> stale.send(paused, head))
+                .satisfies(error -> assertThat(error instanceof ExecutionException ? error.getCause() : error)
+                        .isInstanceOf(ProducerFencedException.class));
+        assertThat(repository.claimNext()).isEmpty();
+        assertThat(replacement.send(paused, head)).isFalse();
+        assertOnlyOrderedDeliveries(game);
+    }
+
+    private void assertOnlyOrderedDeliveries(String game) {
+        var config = Map.<String, Object>of(
+                "bootstrap.servers",
+                kafka.getBootstrapServers(),
+                "key.deserializer",
+                StringDeserializer.class,
+                "value.deserializer",
+                StringDeserializer.class,
+                "enable.auto.commit",
+                false,
+                "isolation.level",
+                "read_uncommitted");
+        try (var consumer = new KafkaConsumer<String, String>(config)) {
+            var partitions = consumer.partitionsFor("timeline.events").stream()
+                    .map(p -> new TopicPartition(p.topic(), p.partition()))
+                    .toList();
+            consumer.assign(partitions);
+            consumer.seekToBeginning(partitions);
+            var end = consumer.endOffsets(partitions);
+            var values = new ArrayList<String>();
+            for (int attempt = 0; attempt < 5; attempt++) {
+                consumer.poll(Duration.ofSeconds(1)).forEach(entry -> {
+                    if (game.equals(entry.key())) {
+                        values.add(entry.value());
+                    }
+                });
+                if (partitions.stream().allMatch(p -> consumer.position(p) >= end.get(p))) {
+                    break;
+                }
+            }
+            assertThat(partitions).allMatch(p -> consumer.position(p) >= end.get(p));
+            assertThat(values).containsExactly("H", "N");
+        }
+    }
 
     @Test
     void interruptedRevealBlocksOnlyItsGameUntilConfirmed() {

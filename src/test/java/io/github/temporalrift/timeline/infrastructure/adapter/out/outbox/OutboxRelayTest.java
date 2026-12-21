@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -24,7 +23,6 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.messaging.Message;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -38,7 +36,7 @@ class OutboxRelayTest {
     OutboxEventJpaRepository repository;
 
     @Mock
-    KafkaTemplate<String, Object> kafkaTemplate;
+    FencedOutboxPublisher publisher;
 
     @Spy
     ObjectMapper objectMapper = JsonMapper.builder().findAndAddModules().build();
@@ -47,22 +45,21 @@ class OutboxRelayTest {
     OutboxRelay relay;
 
     @Test
-    void sweepIsBounded() {
+    void sweepIsBounded() throws Exception {
         var delivery = new Delivery(pending("{}"), UUID.randomUUID());
         given(repository.claimNext()).willReturn(Optional.of(delivery));
-        given(kafkaTemplate.send(any(Message.class))).willReturn(CompletableFuture.completedFuture(null));
+        given(publisher.send(any(), any(Message.class))).willReturn(true);
         given(repository.confirm(delivery)).willReturn(true);
         relay.relay();
         then(repository).should(times(OutboxRelay.MAX_PER_SWEEP)).confirm(delivery);
     }
 
     @Test
-    void interruptStopsTheSweepWithoutConfirming() {
+    void interruptStopsTheSweepWithoutConfirming() throws Exception {
         var delivery = new Delivery(pending("{}"), UUID.randomUUID());
         given(repository.claimNext()).willReturn(Optional.of(delivery));
-        given(kafkaTemplate.send(any(Message.class))).willAnswer(invocation -> {
-            Thread.currentThread().interrupt();
-            return new CompletableFuture<>();
+        given(publisher.send(any(), any(Message.class))).willAnswer(invocation -> {
+            throw new InterruptedException();
         });
         try {
             relay.relay();
@@ -76,7 +73,7 @@ class OutboxRelayTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"not-json", "{}"})
-    void malformedRowOrBrokerFailureDoesNotBlockAnotherGame(String headers) {
+    void malformedRowOrBrokerFailureDoesNotBlockAnotherGame(String headers) throws Exception {
         var bad = new Delivery(pending(headers), UUID.randomUUID());
         var other = new Delivery(
                 OutboxEventEntity.pending(UUID.randomUUID(), "timeline.events", "game-2", "{}", "{}", Instant.EPOCH),
@@ -85,11 +82,11 @@ class OutboxRelayTest {
                 .willReturn(Optional.of(bad))
                 .willReturn(Optional.of(other))
                 .willReturn(Optional.empty());
-        var sends = given(kafkaTemplate.send(any(Message.class)));
+        var sends = given(publisher.send(any(), any(Message.class)));
         if ("{}".equals(headers)) {
             sends = sends.willThrow(new IllegalStateException("broker unavailable"));
         }
-        sends.willReturn(CompletableFuture.completedFuture(null));
+        sends.willReturn(true);
         given(repository.confirm(other)).willReturn(true);
         relay.relay();
         then(repository).should(never()).confirm(bad);
@@ -102,7 +99,7 @@ class OutboxRelayTest {
 
     @Test
     @DisplayName("a failed send is retried with the stored payload — consequential erasures are not recomputed")
-    void relay_retryAfterFailedSend_republishesTheStoredPayloadUnchanged() {
+    void relay_retryAfterFailedSend_republishesTheStoredPayloadUnchanged() throws Exception {
         var id = UUID.randomUUID();
         var erased = UUID.randomUUID();
         var template = """
@@ -118,15 +115,15 @@ class OutboxRelayTest {
                 .willReturn(Optional.of(retry))
                 .willReturn(Optional.empty());
         given(repository.confirm(retry)).willReturn(true);
-        given(kafkaTemplate.send(any(Message.class)))
+        given(publisher.send(any(), any(Message.class)))
                 .willThrow(new IllegalStateException("broker unavailable"))
-                .willReturn(CompletableFuture.completedFuture(null));
+                .willReturn(true);
 
         relay.relay();
         relay.relay();
 
         var sent = ArgumentCaptor.forClass(Message.class);
-        then(kafkaTemplate).should(times(2)).send(sent.capture());
+        then(publisher).should(times(2)).send(any(), sent.capture());
         Map<Object, Object> first =
                 Map.copyOf((Map<?, ?>) sent.getAllValues().get(0).getPayload());
         Map<Object, Object> retried =

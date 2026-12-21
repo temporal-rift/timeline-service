@@ -2,6 +2,8 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -12,6 +14,8 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ContextConfiguration;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -87,6 +91,41 @@ class JpaRoundActionBufferAdapterTest {
         handoffs.retireThrough(game, 1);
         assertThat(handoffs.lock(late).receive(input)).isEqualTo(Handoff.RETIRED);
         assertThat(handoffs.lock(new Coordinate(game, 2, 1))).isEqualTo(Handoff.EMPTY);
+    }
+
+    @Autowired
+    JdbcClient jdbc;
+
+    @Test
+    void controlledAbortPreservesResolutionAndCannotChangeSettledRounds() throws IOException {
+        var key = new Coordinate(UUID.randomUUID(), 1, 3);
+        var plan = new FrozenRound(List.of(scanAction(List.of(UUID.randomUUID()))), Set.of());
+        handoffs.save(key, handoffs.lock(key).requestResolution().receive(plan));
+        var revision = jdbc.sql("SELECT CAST(xmin AS text) FROM round_handoff WHERE game_id=?")
+                .param(key.gameId())
+                .query(String.class)
+                .single();
+        assertThat(abortPlan(key, "stale")).isZero();
+        assertThat(handoffs.lock(key).input()).isEqualTo(plan);
+        assertThat(abortPlan(key, revision)).isOne();
+        assertThat(abortPlan(key, revision)).isZero();
+        var repaired = handoffs.lock(key);
+        assertThat(repaired).isEqualTo(Handoff.EMPTY.requestResolution());
+        var corrected = new FrozenRound(List.of(), Set.of());
+        assertThat(repaired.receive(corrected).close().ready()).isTrue();
+        handoffs.save(key, Handoff.PROCESSED);
+        assertThat(abortPlan(key, revision)).isZero();
+        assertThat(handoffs.lock(key)).isEqualTo(Handoff.PROCESSED);
+    }
+
+    private int abortPlan(Coordinate key, String revision) throws IOException {
+        var sql = new ClassPathResource("operations/abort-pending-plan.sql").getContentAsString(StandardCharsets.UTF_8);
+        return jdbc.sql(sql)
+                .param("gameId", key.gameId())
+                .param("era", key.eraNumber())
+                .param("round", key.roundNumber())
+                .param("revision", revision)
+                .update();
     }
 
     @Autowired

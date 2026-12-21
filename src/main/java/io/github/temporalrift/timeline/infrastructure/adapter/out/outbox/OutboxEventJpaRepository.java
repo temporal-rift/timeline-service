@@ -10,6 +10,8 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 interface OutboxEventJpaRepository extends JpaRepository<OutboxEventEntity, UUID> {
+    String TOKEN_PARAMETER = "token";
+
     @Query(value = """
             SELECT candidate.* FROM outbox_events candidate
             WHERE candidate.status <> 'SENT'
@@ -33,11 +35,17 @@ interface OutboxEventJpaRepository extends JpaRepository<OutboxEventEntity, UUID
             ON CONFLICT(event_id) DO UPDATE SET token=excluded.token, expires_at=excluded.expires_at
             WHERE outbox_delivery_claim.expires_at <= CURRENT_TIMESTAMP
             """, nativeQuery = true)
-    int acquire(@Param("id") UUID id, @Param("token") UUID token);
+    int acquire(@Param("id") UUID id, @Param(TOKEN_PARAMETER) UUID token);
 
     @Modifying
     @Query(value = "DELETE FROM outbox_delivery_claim WHERE event_id=:id AND token=:token", nativeQuery = true)
-    int release(@Param("id") UUID id, @Param("token") UUID token);
+    int release(@Param("id") UUID id, @Param(TOKEN_PARAMETER) UUID token);
+
+    @Query(value = """
+            SELECT EXISTS (SELECT 1 FROM outbox_delivery_claim
+            WHERE event_id=:id AND token=:token AND expires_at > CURRENT_TIMESTAMP)
+            """, nativeQuery = true)
+    boolean owns(@Param("id") UUID id, @Param(TOKEN_PARAMETER) UUID token);
 
     record Delivery(OutboxEventEntity event, UUID token) {}
 

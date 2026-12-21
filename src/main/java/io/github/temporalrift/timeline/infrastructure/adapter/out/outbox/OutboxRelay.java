@@ -1,17 +1,17 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.outbox;
 
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
-import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
+
+import io.github.temporalrift.timeline.infrastructure.adapter.out.outbox.OutboxEventJpaRepository.Delivery;
 
 /** Lease one game head at a time. Kafka I/O runs between the claim and confirmation transactions. */
 @Component
@@ -22,15 +22,12 @@ class OutboxRelay {
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
     private final OutboxEventJpaRepository repository;
-    private final KafkaTemplate<String, Object> kafkaTemplate;
+    private final FencedOutboxPublisher publisher;
     private final ObjectMapper objectMapper;
 
-    OutboxRelay(
-            OutboxEventJpaRepository repository,
-            KafkaTemplate<String, Object> kafkaTemplate,
-            ObjectMapper objectMapper) {
+    OutboxRelay(OutboxEventJpaRepository repository, FencedOutboxPublisher publisher, ObjectMapper objectMapper) {
         this.repository = repository;
-        this.kafkaTemplate = kafkaTemplate;
+        this.publisher = publisher;
         this.objectMapper = objectMapper;
     }
 
@@ -42,7 +39,7 @@ class OutboxRelay {
                 return;
             }
             var delivery = next.orElseThrow();
-            if (send(delivery.event()) && !repository.confirm(delivery)) {
+            if (send(delivery) && !repository.confirm(delivery)) {
                 log.warn(
                         "Lost delivery lease for outbox event {}",
                         delivery.event().id());
@@ -50,12 +47,9 @@ class OutboxRelay {
         }
     }
 
-    /**
-     * @return true if the row was fully built and Kafka confirmed the send within the wait window.
-     *     Building the message (header/payload deserialization) is inside the same try/catch as the
-     *     send itself — a failure there must also revert the row to PENDING, not leave it stuck SENDING.
-     */
-    private boolean send(OutboxEventEntity row) {
+    /** A failed build or broker transaction leaves the leased head available for recovery after expiry. */
+    private boolean send(Delivery delivery) {
+        var row = delivery.event();
         try {
             var headers = objectMapper.readValue(row.headers(), Map.class);
             var payload = objectMapper.readValue(row.payload(), Object.class);
@@ -64,7 +58,9 @@ class OutboxRelay {
                     .setHeader(KafkaHeaders.TOPIC, row.topic())
                     .setHeader(KafkaHeaders.KEY, row.messageKey())
                     .build();
-            kafkaTemplate.send(message).get(10, TimeUnit.SECONDS);
+            if (!publisher.send(delivery, message)) {
+                return false;
+            }
             log.debug("Relayed outbox event {} to {}", row.id(), row.topic());
             return true;
         } catch (InterruptedException _) {
