@@ -52,6 +52,7 @@ import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.futureevent.ParadoxType;
 import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionPhaseRepository.CreateResult;
@@ -1520,6 +1521,31 @@ class ParadoxResolutionSagaImplTest {
         saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, push);
         assertThat(event.resolved()).isTrue();
         then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
+    }
+
+    @Test
+    void objectiveReactiveCrossingConsumesUnusedFulfillmentBeforeRedetection() {
+        var id = UUID.randomUUID();
+        var outcomes = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        var written = outcomes.get(1);
+        var player = UUID.randomUUID();
+        var event = deadHeatFutureEvent(id, outcomes, 15, 61, 24, false);
+        var suppress = new Submission(UUID.randomUUID(), "SUPPRESS", CardGrade.I, id, written);
+        var phase = objectiveDeadHeat(id, outcomes, List.of(suppress));
+        var armed = new Writing(player, id, written, 61);
+        var spent = new Writing(player, id, written, null);
+        given(eraIndex.writing(GAME_ID, ERA_NUMBER)).willReturn(Optional.of(armed), Optional.of(spent));
+        given(stateManager.markSubmitted(GAME_ID, ERA_NUMBER, suppress)).willReturn(Optional.of(phase));
+        given(futureEvents.findById(id)).willReturn(event);
+        given(probabilityRules.suppressShift(CardGrade.I)).willReturn(-10);
+        given(probabilityRules.probabilityFloor()).willReturn(0);
+        given(probabilityRules.probabilityCeiling()).willReturn(90);
+
+        saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, suppress);
+
+        then(eraIndex).should().saveWriting(GAME_ID, ERA_NUMBER, spent);
+        assertThat(event.outcomes().get(1).probability()).isEqualTo(61);
+        assertThat(event.resolved()).isTrue();
     }
 
     @ParameterizedTest

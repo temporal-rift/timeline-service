@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -43,6 +44,9 @@ import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.EraStateCleared;
+import io.github.temporalrift.timeline.domain.event.ForesightReservationChanged;
+import io.github.temporalrift.timeline.domain.event.ForesightReservationChanged.Status;
+import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.OutcomeAnnihilated;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
@@ -55,6 +59,8 @@ import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort.CascadeCarryForward;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.GameScope;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
@@ -128,6 +134,8 @@ class EventsDrawnGameEventHandlerTest {
         var x = UUID.randomUUID();
         var y = UUID.randomUUID();
         var z = UUID.randomUUID();
+        var catalog = UUID.randomUUID();
+        var prophet = UUID.randomUUID();
         var carried = FutureEvent.replay(
                 id,
                 List.of(new FutureEventDrafted(
@@ -137,7 +145,7 @@ class EventsDrawnGameEventHandlerTest {
                 2,
                 List.of(new EventsDrawnFutureEvent(
                         id,
-                        UUID.randomUUID(),
+                        catalog,
                         EventTheme.SURVIVAL,
                         List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
                         "selected",
@@ -148,6 +156,7 @@ class EventsDrawnGameEventHandlerTest {
                         CarryOverState.STALLED)));
         given(processedEvents.claim(any(), eq(CONSUMER))).willReturn(true);
         given(eraIndex.objectiveEras(game)).willReturn(5);
+        given(eraIndex.reservation(game, 1)).willReturn(Optional.of(new Reservation(prophet, catalog, 1)));
         given(eraIndex.connections(game, 1))
                 .willReturn(Optional.of(new WeaverConnections(
                         WeaverConnections.Lineage.EMPTY,
@@ -186,6 +195,62 @@ class EventsDrawnGameEventHandlerTest {
         then(eraIndex).should().add(id, game, 2, 0);
         then(futureEvents).should(never()).findById(other);
         then(publisher).should().publish(argThat(message -> expected.equals(message.payload())));
+        var expired = new ForesightReservationChanged(game, 2, prophet, 2, catalog, 1, Status.EXPIRED, null, null);
+        var order = inOrder(publisher);
+        order.verify(publisher).publish(argThat(message -> expired.equals(message.payload())));
+        order.verify(publisher).publish(argThat(message -> expected.equals(message.payload())));
+        then(eraIndex).should(never()).saveWriting(any(), anyInt(), any());
+    }
+
+    @Test
+    void reservationActivatesAgainstFreshPrintedIndexBeforeOpeningAndOnlyOnce() {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var catalog = UUID.randomUUID();
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var z = UUID.randomUUID();
+        var fresh = FutureEvent.replay(
+                id,
+                List.of(new FutureEventDrafted(
+                        id, List.of(new Outcome(x, "a", 50), new Outcome(y, "b", 30), new Outcome(z, "c", 20)))));
+        var payload = new EventsDrawnPayload(
+                game,
+                5,
+                List.of(new EventsDrawnFutureEvent(
+                        id,
+                        catalog,
+                        EventTheme.SURVIVAL,
+                        List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
+                        "fresh",
+                        List.of(
+                                new EventsDrawnOutcome(x, 0, "a", 50),
+                                new EventsDrawnOutcome(y, 1, "b", 30),
+                                new EventsDrawnOutcome(z, 2, "c", 20)),
+                        CarryOverState.FRESH)));
+        given(processedEvents.claim(any(), eq(CONSUMER))).willReturn(true);
+        given(eraIndex.objectiveEras(game)).willReturn(5);
+        given(eraIndex.connections(game, 4))
+                .willReturn(Optional.of(new WeaverConnections(
+                        WeaverConnections.Lineage.EMPTY, Map.of(), List.of(), null, false, false, null)));
+        given(eraIndex.settlement(game, 4)).willReturn(Optional.of(new EraResolutionCompleted(game, 4, List.of())));
+        given(eraIndex.reservation(game, 4)).willReturn(Optional.of(new Reservation(player, catalog, 1)));
+        given(futureEvents.findById(id)).willReturn(fresh);
+        var opening = new EraOpeningPublished(game, 5, List.of(EraOpeningPublished.Event.snapshot(fresh)));
+        given(eraIndex.open(opening)).willReturn(true);
+
+        consumer.handle(KafkaTestMessages.withHeaders(payload, UUID.randomUUID(), EVENT_TYPE, 1));
+        given(eraIndex.opening(game, 5)).willReturn(Optional.of(opening));
+        consumer.handle(KafkaTestMessages.withHeaders(payload, UUID.randomUUID(), EVENT_TYPE, 1));
+
+        then(eraIndex).should().saveWriting(game, 5, new Writing(player, id, y, null));
+        assertThat(fresh.writtenOutcome().orElseThrow().outcomeId()).isEqualTo(y);
+        var activated = new ForesightReservationChanged(game, 5, player, 5, catalog, 1, Status.ACTIVATED, id, y);
+        var order = inOrder(publisher);
+        order.verify(publisher).publish(argThat(message -> activated.equals(message.payload())));
+        order.verify(publisher).publish(argThat(message -> message.payload() instanceof ForesightWritingStateChanged));
+        order.verify(publisher).publish(argThat(message -> opening.equals(message.payload())));
     }
 
     @Test

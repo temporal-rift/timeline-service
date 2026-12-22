@@ -28,6 +28,8 @@ import org.springframework.messaging.support.MessageBuilder;
 import tools.jackson.databind.json.JsonMapper;
 
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 
@@ -90,6 +92,7 @@ class FrozenRoundKafkaConsumerTest {
 
     @Test
     void acceptsWritingAndReservationOnlyWithTheirOwnCoordinates() {
+        var catalog = UUID.randomUUID();
         var write = Map.of(
                 "specialAction",
                 "FORESIGHT",
@@ -105,7 +108,7 @@ class FrozenRoundKafkaConsumerTest {
                 "foresightMode",
                 "RESERVE",
                 "reservation",
-                Map.of("catalogEventId", UUID.randomUUID(), "outcomeIndex", 0));
+                Map.of("catalogEventId", catalog, "outcomeIndex", 1));
         var input = request();
         input.put(
                 "plans",
@@ -117,7 +120,11 @@ class FrozenRoundKafkaConsumerTest {
         verify(replay).receive(eq(new Coordinate(game, 1, 1)), capture.capture());
         var actions = capture.getValue().actions();
         assertThat(actions.getFirst().targetOutcomeId()).isEqualTo(write.get("targetOutcomeId"));
+        assertThat(actions.getFirst().foresightMode()).isEqualTo(ForesightMode.WRITE);
+        assertThat(actions.getFirst().reservation()).isNull();
         assertThat(actions.getLast().targetOutcomeId()).isNull();
+        assertThat(actions.getLast().foresightMode()).isEqualTo(ForesightMode.RESERVE);
+        assertThat(actions.getLast().reservation()).isEqualTo(new Reservation(catalog, 1));
     }
 
     @Test

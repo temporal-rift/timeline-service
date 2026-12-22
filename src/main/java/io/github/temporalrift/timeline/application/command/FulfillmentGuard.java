@@ -14,8 +14,13 @@ import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
 public record FulfillmentGuard(
         FutureEventEraIndexPort index, FutureEventRepository events, ProbabilityRulesPort rules) {
     public void afterShifts(UUID gameId, int era, FutureEvent event, List<Outcome> before) {
+        if (event.stalled() || event.resolved()) {
+            return;
+        }
         index.writing(gameId, era)
-                .filter(w -> w.highMinimum() != null && w.eventId().equals(event.id()))
+                .filter(w ->
+                        !w.voided() && w.highMinimum() != null && w.eventId().equals(event.id()))
+                .filter(w -> event.isEligible(w.outcomeId()))
                 .filter(w -> high(before, w) && !high(event.outcomes(), w))
                 .ifPresent(w -> {
                     index.saveWriting(gameId, era, new Writing(w.playerId(), w.eventId(), w.outcomeId(), null));

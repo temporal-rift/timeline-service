@@ -24,6 +24,7 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
         games = database.table("objective_game");
         openings = database.table("objective_era");
         writings = database.table("objective_writing");
+        reservations = database.table("objective_reservation");
         connections = database.table("objective_connections");
         settlements = database.table("objective_settlement");
     }
@@ -33,6 +34,7 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
     private final Table<UUID, Integer> games;
     private final Table<Era, EraOpeningPublished> openings;
     private final Table<Era, Writing> writings;
+    private final Table<Era, Reservation> reservations;
     private final Table<Era, WeaverConnections> connections;
 
     @Override
@@ -84,7 +86,24 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     @Override
     public void saveWriting(UUID gameId, int eraNumber, Writing writing) {
-        writings.put(new Era(gameId, eraNumber), writing);
+        var era = new Era(gameId, eraNumber);
+        if (openings.find(era).isEmpty() || settlements.find(era).isPresent()) {
+            throw new IllegalStateException("Cannot update writing outside an open era");
+        }
+        writings.put(era, writing);
+    }
+
+    @Override
+    public Optional<Reservation> reservation(UUID gameId, int eraNumber) {
+        return reservations.find(new Era(gameId, eraNumber));
+    }
+
+    @Override
+    public boolean reserve(UUID gameId, int eraNumber, Reservation reservation) {
+        var era = new Era(gameId, eraNumber);
+        return openings.find(era).isPresent()
+                && settlements.find(era).isEmpty()
+                && reservations.insertIfAbsent(era, reservation);
     }
 
     @Override

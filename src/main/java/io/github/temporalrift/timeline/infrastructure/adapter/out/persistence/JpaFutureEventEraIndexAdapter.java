@@ -121,9 +121,38 @@ WHERE game_id=? AND era_number=? AND settlement IS NULL
 
     @Override
     public void saveWriting(UUID gameId, int eraNumber, Writing writing) {
-        jdbc.sql("UPDATE objective_era SET writing=? WHERE game_id=? AND era_number=?")
+        int count = jdbc.sql("""
+                UPDATE objective_era SET writing=?
+                WHERE game_id=? AND era_number=? AND settlement IS NULL
+                """)
                 .params(mapper.writeValueAsString(writing), gameId, eraNumber)
                 .update();
+        if (count != 1) {
+            throw new IllegalStateException("Cannot update writing outside an open era");
+        }
+    }
+
+    @Override
+    public Optional<Reservation> reservation(UUID gameId, int eraNumber) {
+        return jdbc.sql("""
+                SELECT reservation FROM objective_era
+                WHERE game_id=? AND era_number=? AND reservation IS NOT NULL
+                """)
+                .params(gameId, eraNumber)
+                .query(String.class)
+                .optional()
+                .map(json -> mapper.readValue(json, Reservation.class));
+    }
+
+    @Override
+    public boolean reserve(UUID gameId, int eraNumber, Reservation reservation) {
+        return jdbc.sql("""
+                UPDATE objective_era SET reservation=?
+                WHERE game_id=? AND era_number=? AND reservation IS NULL AND settlement IS NULL
+                """)
+                        .params(mapper.writeValueAsString(reservation), gameId, eraNumber)
+                        .update()
+                == 1;
     }
 
     @Override

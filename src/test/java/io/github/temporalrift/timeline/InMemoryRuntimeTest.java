@@ -259,7 +259,7 @@ class InMemoryRuntimeTest {
                     event,
                     "targetOutcomeId",
                     x);
-            var defend = Map.of("specialAction", "FULFILLMENT", "targetEventId", event, "targetOutcomeId", x);
+            var defend = Map.of("specialAction", "FULFILLMENT", "targetEventId", event);
             var suppress = Map.of(
                     "cardType",
                     "SUPPRESS",

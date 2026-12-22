@@ -21,6 +21,7 @@ import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.C
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.EraOpeningPublishedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.EraResolutionCompletedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.EraTerminalResolution;
+import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ForesightReservationChangedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ForesightWritingStateChangedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.MimicCopyResolvedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.OutcomeAppliedPayload;
@@ -55,6 +56,7 @@ import io.github.temporalrift.timeline.domain.event.ChainReAnchoredEvent;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.event.ForesightReservationChanged;
 import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.OutcomeApplied;
@@ -129,6 +131,8 @@ interface TimelineEventWireMapper {
     WeaverConnectionStatePublishedPayload toWire(WeaverConnectionStatePublished event);
 
     ForesightWritingStateChangedPayload toWire(ForesightWritingStateChanged event);
+
+    ForesightReservationChangedPayload toWire(ForesightReservationChanged event);
 
     ChainLinkThreadedPayload toWire(ChainLinkThreadedEvent event);
 

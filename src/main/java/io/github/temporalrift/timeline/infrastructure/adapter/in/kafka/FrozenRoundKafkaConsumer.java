@@ -23,6 +23,8 @@ import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUse
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 
@@ -127,7 +129,15 @@ class FrozenRoundKafkaConsumer {
                     special.targetPlayerId(),
                     null,
                     null,
-                    slotId(player, Slot.SPECIAL)));
+                    slotId(player, Slot.SPECIAL),
+                    special.foresightMode() == null
+                            ? null
+                            : ForesightMode.valueOf(special.foresightMode().name()),
+                    special.reservation() == null
+                            ? null
+                            : new Reservation(
+                                    special.reservation().catalogEventId(),
+                                    special.reservation().outcomeIndex())));
         }
         if (declaration != null) {
             actions.add(new BufferedAction(

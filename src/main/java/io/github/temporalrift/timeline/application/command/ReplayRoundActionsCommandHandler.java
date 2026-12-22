@@ -31,8 +31,6 @@ import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
-import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged;
-import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged.State;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
@@ -60,6 +58,7 @@ import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
@@ -486,7 +485,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             events.shifted.add(eventId);
         }));
 
-        applyTier(sorted, cancelled, a -> isCardType(a, CARD_TYPE_STALL), a -> applyStall(a, events));
+        applyTier(
+                sorted, cancelled, a -> isCardType(a, CARD_TYPE_STALL), a -> applyStall(gameId, eraNumber, a, events));
 
         publishCorruptConfirmations(
                 gameId, eraNumber, roundNumber, byEnvelopeId, corruptTargets, tookEffectEnvelopeIds);
@@ -672,47 +672,55 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                         futureEvents.append(a.targetEventId(), futureEvent.sealOutcome(a.targetOutcomeId())));
     }
 
-    /**
-     * Records a still-live FORESIGHT's named outcome as its event's written outcome for this era. The first writing
-     * stands, so a later Foresight on an already-written event appends nothing. A Foresight without both a target event
-     * and a target outcome writes nothing. Once the era holds the configured number of writings, a further Foresight
-     * writes nothing either; only the game's single Prophet writes, so the era's written events are that Prophet's
-     * writings. A Foresight played after the faction-bet window writes nothing, since every faction bet closes then.
-     * A Foresight that writes nothing for any reason does not count. The writing is internal state and is never
-     * published.
-     */
     private void applyForesightWriting(
             UUID gameId, int eraNumber, int roundNumber, BufferedAction a, ReplayEvents events) {
+        if (events.mode == ReplayMode.OBJECTIVE) {
+            if (roundNumber >= FINAL_ROUND) {
+                return;
+            }
+            var prophet = new ProphetWriting(eraIndex, futureEvents, publisher, clock);
+            if (a.foresightMode() == ForesightMode.RESERVE) {
+                if (roundNumber == 2 && a.reservation() != null) {
+                    prophet.reserve(
+                            gameId,
+                            eraNumber,
+                            a.playerId(),
+                            a.reservation().catalogEventId(),
+                            a.reservation().catalogOutcomeIndex());
+                }
+                return;
+            }
+            if (a.foresightMode() == ForesightMode.WRITE || a.foresightMode() == ForesightMode.WRITE_AND_PREVIEW) {
+                if (a.targetEventId() != null && a.targetOutcomeId() != null) {
+                    events.find(a.targetEventId())
+                            .ifPresent(event -> prophet.write(
+                                    gameId, eraNumber, roundNumber, a.playerId(), event, a.targetOutcomeId()));
+                }
+            }
+            return;
+        }
         if (a.targetEventId() == null || a.targetOutcomeId() == null) {
             return;
         }
-        if (events.mode == ReplayMode.OBJECTIVE
-                ? roundNumber >= FINAL_ROUND
-                : roundNumber > factionBetWindow.factionBetLatestRound()) {
+        if (roundNumber > factionBetWindow.factionBetLatestRound()) {
             return;
         }
         var target = events.find(a.targetEventId());
         if (target.isEmpty() || target.get().writtenOutcome().isPresent()) {
             return;
         }
-        if (events.mode == ReplayMode.OBJECTIVE
-                ? eraIndex.writing(gameId, eraNumber).isPresent()
-                : writingsThisEra(gameId, eraNumber, events) >= foresightRules.writingsPerEra()) {
+        if (writingsThisEra(gameId, eraNumber, events) >= foresightRules.writingsPerEra()) {
             return;
         }
-        target.get().writeOutcome(a.targetOutcomeId(), roundNumber).ifPresent(written -> {
-            futureEvents.append(a.targetEventId(), written);
-            if (events.mode == ReplayMode.OBJECTIVE) {
-                var writing = new Writing(a.playerId(), a.targetEventId(), a.targetOutcomeId(), null);
-                eraIndex.saveWriting(gameId, eraNumber, writing);
-                publishWriting(gameId, eraNumber, writing, State.ACTIVE);
-            }
-        });
+        target.get()
+                .writeOutcome(a.targetOutcomeId(), roundNumber)
+                .ifPresent(written -> futureEvents.append(a.targetEventId(), written));
     }
 
     private void armFulfillment(UUID gameId, int era, int round, BufferedAction action, ReplayEvents events) {
         eraIndex.writing(gameId, era)
-                .filter(w -> w.playerId().equals(action.playerId()) && w.highMinimum() == null)
+                .filter(w -> !w.voided() && w.playerId().equals(action.playerId()) && w.highMinimum() == null)
+                .filter(w -> w.eventId().equals(action.targetEventId()))
                 .filter(w -> events.find(w.eventId())
                         .filter(event -> event.isEligible(w.outcomeId()) && !event.stalled())
                         .flatMap(FutureEvent::writtenOutcome)
@@ -722,17 +730,6 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                         gameId,
                         era,
                         new Writing(w.playerId(), w.eventId(), w.outcomeId(), bandRules.bandMediumMax() + 1)));
-    }
-
-    private void publishWriting(UUID gameId, int era, Writing writing, State state) {
-        publisher.publish(TimelineEventEnvelope.create(
-                writing.eventId(),
-                FUTURE_EVENT_AGGREGATE_TYPE,
-                gameId,
-                TimelineEventEnvelope.SCHEMA_VERSION_V1,
-                new ForesightWritingStateChanged(
-                        gameId, era, writing.playerId(), writing.eventId(), writing.outcomeId(), state),
-                clock));
     }
 
     private long writingsThisEra(UUID gameId, int eraNumber, ReplayEvents events) {
@@ -909,11 +906,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             events.removals.addAll(fresh);
             eraIndex.writing(gameId, eraNumber)
                     .filter(w -> w.eventId().equals(eventId) && targets.contains(w.outcomeId()))
-                    .ifPresent(w -> {
-                        eraIndex.saveWriting(
-                                gameId, eraNumber, new Writing(w.playerId(), eventId, w.outcomeId(), null));
-                        publishWriting(gameId, eraNumber, w, State.VOIDED);
-                    });
+                    .ifPresent(w -> new ProphetWriting(eraIndex, futureEvents, publisher, clock)
+                            .invalidate(gameId, eraNumber, w));
         } else {
             targets.forEach(outcomeId -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, eventId, outcomeId));
         }
@@ -1296,12 +1290,18 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         };
     }
 
-    private void applyStall(BufferedAction a, ReplayEvents events) {
+    private void applyStall(UUID gameId, int era, BufferedAction a, ReplayEvents events) {
         events.find(a.targetEventId()).ifPresent(futureEvent -> {
             if (futureEvent.resolved() || futureEvent.stalled()) {
                 return;
             }
             futureEvents.append(a.targetEventId(), futureEvent.markStalled());
+            if (events.mode == ReplayMode.OBJECTIVE) {
+                eraIndex.writing(gameId, era)
+                        .filter(w -> w.eventId().equals(a.targetEventId()))
+                        .ifPresent(w -> new ProphetWriting(eraIndex, futureEvents, publisher, clock)
+                                .invalidate(gameId, era, w));
+            }
         });
     }
 

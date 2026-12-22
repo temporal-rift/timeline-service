@@ -80,6 +80,7 @@
       <column name="era_number" type="INT"><constraints nullable="false"/></column>
       <column name="opening" type="TEXT"><constraints nullable="false"/></column>
       <column name="writing" type="TEXT"/>
+      <column name="reservation" type="TEXT"/>
       <column name="connections" type="TEXT"/>
       <column name="settlement" type="TEXT"/>
     </createTable>
