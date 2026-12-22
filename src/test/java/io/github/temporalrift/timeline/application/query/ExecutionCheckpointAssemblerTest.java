@@ -48,6 +48,15 @@ class ExecutionCheckpointAssemblerTest {
     }
 
     @Test
+    void lastDueTimerKeepsAnEmptyOutboxBusyUntilCompletion() {
+        given(probe.observe(START))
+                .willReturn(new Observation(GAME, false, 1, null), new Observation(GAME, false, 0, null));
+        var assembler = assembler();
+        assertThat(assembler.assemble(EXECUTION).drained()).isFalse();
+        assertThat(assembler.assemble(EXECUTION).drained()).isTrue();
+    }
+
+    @Test
     @DisplayName("before any game exists the lane is ready and drained")
     void assemble_noGame_isReadyAndDrained() {
         given(probe.observe(START)).willReturn(new Observation(null, false, 0, null));

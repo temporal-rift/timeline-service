@@ -35,6 +35,22 @@ public interface ExecutionProbeContract extends TransactionalContract {
     }
 
     @Test
+    default void completingTheOnlyDuePhaseClearsTheLastWork() {
+        var game = UUID.randomUUID();
+        var execution = Execution.configure(ExecutionContextTestData.context("42"));
+        probeExecutions().insertIfAbsent(execution);
+        probeExecutions().bindGame(execution.context().caseKey(), game);
+        var phase = ParadoxResolutionPhaseRepositoryContract.phase(game, 1, ParadoxResolutionPhaseStatus.WAITING, NOW);
+        probeCreate(phase);
+
+        assertThat(probe().pendingPublications()).isZero();
+        assertThat(probe().observe(NOW).dueTimers()).isOne();
+        transactions().executeWithoutResult(status -> probePhases().save(phase.complete()));
+        assertThat(probe().pendingPublications()).isZero();
+        assertThat(probe().observe(NOW).dueTimers()).isZero();
+    }
+
+    @Test
     @DisplayName("probe: an empty lane has no game, has not ended and has no timers or publications")
     default void probe_emptyLane() {
         var observation = probe().observe(NOW);
