@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -68,6 +69,7 @@ import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhaseStatus;
 import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaState;
 import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaStatus;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 @ExtendWith(MockitoExtension.class)
 class ParadoxResolutionSagaImplTest {
@@ -1542,6 +1544,9 @@ class ParadoxResolutionSagaImplTest {
 
     private ParadoxResolutionPhase objectiveDeadHeat(UUID id, List<UUID> outcomes, List<Submission> submissions) {
         given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new WeaverConnections(
+                        WeaverConnections.Lineage.EMPTY, Map.of(), List.of(), null, false, false, null)));
         return ParadoxResolutionPhase.withKnownRoster(
                 UUID.randomUUID(),
                 GAME_ID,

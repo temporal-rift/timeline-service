@@ -419,6 +419,10 @@ class ResolutionWalkingSkeletonIT {
                         List.of(Map.of(
                                 "eventId",
                                 futureEventId,
+                                "theme",
+                                "POLITICS",
+                                "successorThemes",
+                                List.of("SURVIVAL", "CONFLICT"),
                                 "title",
                                 "Test Future Event",
                                 "carryOverState",
@@ -532,13 +536,21 @@ class ResolutionWalkingSkeletonIT {
         publishEventsDrawnThreeOutcomes(game, 1, event, x, 50, y, 30, z, 20);
         publishEventsDrawnThreeOutcomes(game, 1, event, x, 20, y, 50, z, 30);
         for (int round = 1; round <= 3; round++) {
-            var plan = round == 2
-                    ? Map.of(
+            var plan = switch (round) {
+                case 1 ->
+                    Map.of(
                             "playerId",
                             player,
                             "special",
-                            Map.of("specialAction", "ANNIHILATE", "targetEventId", event, "targetOutcomeId", x))
-                    : Map.of("playerId", player);
+                            Map.of("specialAction", "THREAD", "targetEventId", event, "targetOutcomeId", y));
+                case 2 ->
+                    Map.of(
+                            "playerId",
+                            UUID.randomUUID(),
+                            "special",
+                            Map.of("specialAction", "ANNIHILATE", "targetEventId", event, "targetOutcomeId", x));
+                default -> Map.of("playerId", player);
+            };
             var input = Map.of(
                     "gameId",
                     game,
@@ -573,6 +585,34 @@ class ResolutionWalkingSkeletonIT {
                                 OUTCOME_APPLIED,
                                 ERA_RESOLUTION_COMPLETED));
         var messages = messagesFor(game);
+        var snapshots = messages.stream()
+                .filter(m -> m.eventType().equals("WeaverConnectionStatePublished"))
+                .map(TimelineEventsTestCollector.CollectedMessage::payload)
+                .toList();
+        assertThat(snapshots).hasSize(2);
+        assertThat(snapshots.getFirst()).containsKey("pendingLink");
+        assertThat(snapshots.getLast())
+                .doesNotContainKey("pendingLink")
+                .containsEntry("successorThemes", List.of("SURVIVAL", "CONFLICT"));
+        var confirmed = List.of(Map.of("eventId", event.toString(), "outcomeId", y.toString(), "eraNumber", 1));
+        assertThat(snapshots.getLast())
+                .containsEntry("activeLinks", confirmed)
+                .containsEntry("confirmedHistory", confirmed);
+        assertThat(messages.get(indexOfEventType(messages, ERA_RESOLUTION_COMPLETED))
+                        .payload())
+                .containsEntry(
+                        "objectiveEvaluations",
+                        List.of(Map.of(
+                                "eventId",
+                                event.toString(),
+                                "playerId",
+                                player.toString(),
+                                "targetOutcomeId",
+                                y.toString(),
+                                "qualified",
+                                true,
+                                "reason",
+                                "QUALIFIED")));
         assertThat(messages.get(indexOfEventType(messages, "AnnihilationResolved"))
                         .payload())
                 .containsEntry("wasSoleLeading", true);

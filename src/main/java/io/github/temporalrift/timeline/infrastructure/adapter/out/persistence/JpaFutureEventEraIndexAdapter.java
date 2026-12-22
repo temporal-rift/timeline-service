@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 @Repository
 @Profile("!in-memory")
@@ -27,6 +28,31 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     private final JdbcClient jdbc;
     private final ObjectMapper mapper;
+
+    @Override
+    public Optional<WeaverConnections> connections(UUID gameId, int eraNumber) {
+        return jdbc.sql("""
+SELECT connections FROM objective_era
+WHERE game_id=? AND era_number=? AND connections IS NOT NULL
+""")
+                .params(gameId, eraNumber)
+                .query(String.class)
+                .optional()
+                .map(json -> mapper.readValue(json, WeaverConnections.class));
+    }
+
+    @Override
+    public void saveConnections(UUID gameId, int eraNumber, WeaverConnections state) {
+        int count = jdbc.sql("""
+UPDATE objective_era SET connections=?
+WHERE game_id=? AND era_number=? AND settlement IS NULL
+""")
+                .params(mapper.writeValueAsString(state), gameId, eraNumber)
+                .update();
+        if (count != 1) {
+            throw new IllegalStateException("Cannot update connections outside an open era");
+        }
+    }
 
     @Override
     public void pinObjectiveRules(UUID gameId, int maxEras) {

@@ -3,6 +3,7 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -19,9 +20,15 @@ import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Link;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Print;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -31,6 +38,36 @@ class JpaFutureEventEraIndexAdapterTest {
 
     @Autowired
     FutureEventEraIndexPort eraIndex;
+
+    @Test
+    void consumedTapestrySurvivesReload() {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var outcome = UUID.randomUUID();
+        var opening = new EraOpeningPublished(
+                game,
+                3,
+                List.of(new EraOpeningPublished.Event(
+                        event,
+                        List.of(
+                                new EraOpeningPublished.Branch(outcome, 60, true),
+                                new EraOpeningPublished.Branch(UUID.randomUUID(), 40, true)))));
+        eraIndex.pinObjectiveRules(game, 5);
+        assertThat(eraIndex.open(opening)).isTrue();
+        var links = List.of(
+                new Link(UUID.randomUUID(), UUID.randomUUID(), 1), new Link(UUID.randomUUID(), UUID.randomUUID(), 2));
+        var lineage = new Lineage(player, links, links, List.of(Theme.SURVIVAL, Theme.ANOMALY));
+        var cards = Map.of(event, new Print(Theme.SURVIVAL, List.of(Theme.POLITICS, Theme.CONFLICT)));
+        var spent = WeaverConnections.open(lineage, opening, cards)
+                .thread(player, new Target(event, outcome), false, true)
+                .arm(player)
+                .disarm();
+        eraIndex.saveConnections(game, 3, spent);
+        var restored = eraIndex.connections(game, 3).orElseThrow();
+        assertThat(restored.tapestrySpent()).isTrue();
+        assertThat(restored.arm(player).protects(event, outcome)).isFalse();
+    }
 
     @Test
     void objectiveOpeningIsImmutableAcrossDeliveriesAndPrivateStateChanges() {
@@ -50,6 +87,12 @@ class JpaFutureEventEraIndexAdapterTest {
         assertThat(eraIndex.open(reference)).isTrue();
         var writing = new Writing(UUID.randomUUID(), event, outcome, 61);
         eraIndex.saveWriting(game, 1, writing);
+        var cards = Map.of(event, new Print(Theme.SURVIVAL, List.of(Theme.POLITICS, Theme.CONFLICT)));
+        var state = WeaverConnections.open(Lineage.EMPTY, reference, cards)
+                .thread(UUID.randomUUID(), new Target(event, outcome), false, true);
+        eraIndex.saveConnections(game, 1, state);
+        assertThat(eraIndex.connections(game, 1)).contains(state);
+        assertThat(eraIndex.connections(game, 2)).isEmpty();
         assertThat(eraIndex.open(new EraOpeningPublished(game, 1, List.of()))).isFalse();
         assertThat(eraIndex.opening(game, 1)).contains(reference);
         assertThat(eraIndex.writing(game, 1)).contains(writing);

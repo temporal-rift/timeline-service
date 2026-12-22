@@ -17,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import io.github.temporalrift.timeline.application.command.ConnectionSettlement;
 import io.github.temporalrift.timeline.application.command.FulfillmentGuard;
 import io.github.temporalrift.timeline.application.port.in.SettleCascadeCarryForwardUseCase;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
@@ -239,7 +240,7 @@ class ParadoxResolutionSagaImpl {
         settleCascades.settle(phase.gameId(), phase.eraNumber(), allTerminalResolutions);
         var result = new EraResolutionCompleted(phase.gameId(), phase.eraNumber(), allTerminalResolutions);
         if (eraIndex.objectiveEras(phase.gameId()) > 0) {
-            eraIndex.complete(result);
+            result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents);
         }
         publisher.publish(TimelineEventEnvelope.create(
                 phase.gameId(),
@@ -366,12 +367,14 @@ class ParadoxResolutionSagaImpl {
                             EntropyPurpose.OUTCOME_RESOLUTION,
                             EntropyCoordinate.none().era(phase.eraNumber()).subject(affectedEventId)));
             futureEvents.append(affectedEventId, outcomeApplied);
-            weaverChainSaga.resolvePendingLink(
-                    phase.gameId(),
-                    phase.eraNumber(),
-                    affectedEventId,
-                    outcomeApplied.winningOutcomeId(),
-                    futureEvent.annihilatedOutcomeIds());
+            if (eraIndex.objectiveEras(phase.gameId()) == 0) {
+                weaverChainSaga.resolvePendingLink(
+                        phase.gameId(),
+                        phase.eraNumber(),
+                        affectedEventId,
+                        outcomeApplied.winningOutcomeId(),
+                        futureEvent.annihilatedOutcomeIds());
+            }
             publisher.publish(TimelineEventEnvelope.create(
                     affectedEventId,
                     FUTURE_EVENT_AGGREGATE_TYPE,
@@ -400,8 +403,8 @@ class ParadoxResolutionSagaImpl {
                             detonatedByPlayerIds(phase, affectedEventId)),
                     clock));
             // After any chain-conflict break above, so a broken chain's link is not also expired.
-            weaverChainSaga.expireWinnerlessPendingLink(phase.gameId(), phase.eraNumber(), affectedEventId);
             if (eraIndex.objectiveEras(phase.gameId()) == 0) {
+                weaverChainSaga.expireWinnerlessPendingLink(phase.gameId(), phase.eraNumber(), affectedEventId);
                 eraIndex.add(affectedEventId, phase.gameId(), phase.eraNumber() + 1, revealIndex);
             }
             terminalResolutions.add(new TerminalResolution(

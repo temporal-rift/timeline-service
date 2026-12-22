@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -33,6 +34,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.CarryOverState;
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventTheme;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnFutureEvent;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnOutcome;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnPayload;
@@ -46,6 +48,7 @@ import io.github.temporalrift.timeline.domain.event.OutcomeAnnihilated;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
 import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
@@ -58,6 +61,7 @@ import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 @ExtendWith(MockitoExtension.class)
 class EventsDrawnGameEventHandlerTest {
@@ -133,9 +137,9 @@ class EventsDrawnGameEventHandlerTest {
                 2,
                 List.of(new EventsDrawnFutureEvent(
                         id,
-                        null,
-                        null,
-                        null,
+                        UUID.randomUUID(),
+                        EventTheme.SURVIVAL,
+                        List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
                         "selected",
                         List.of(
                                 new EventsDrawnOutcome(x, 0, "a", 50),
@@ -144,6 +148,18 @@ class EventsDrawnGameEventHandlerTest {
                         CarryOverState.STALLED)));
         given(processedEvents.claim(any(), eq(CONSUMER))).willReturn(true);
         given(eraIndex.objectiveEras(game)).willReturn(5);
+        given(eraIndex.connections(game, 1))
+                .willReturn(Optional.of(new WeaverConnections(
+                        WeaverConnections.Lineage.EMPTY,
+                        Map.of(
+                                id,
+                                new WeaverConnections.Print(
+                                        Theme.SURVIVAL, List.of(Theme.INFRASTRUCTURE, Theme.POLITICS))),
+                        List.of(),
+                        null,
+                        false,
+                        false,
+                        null)));
         given(eraIndex.settlement(game, 1))
                 .willReturn(Optional.of(new EraResolutionCompleted(
                         game,

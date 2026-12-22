@@ -32,6 +32,8 @@ public interface ProbabilityRulesPort {
     /** Percentage-point shift an accepted THREAD applies to its current-era source outcome. */
     int threadShift();
 
+    int objectiveMarkThreadShift();
+
     /** Multiplier Rally applies to a Round 1 direct transfer's magnitude toward its declared outcome. */
     double rallyMultiplier();
 
