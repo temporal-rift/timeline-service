@@ -31,11 +31,25 @@ public interface FutureEventEraIndexPort {
 
     void saveConnections(UUID gameId, int eraNumber, WeaverConnections state);
 
-    record Writing(UUID playerId, UUID eventId, UUID outcomeId, Integer highMinimum) {}
+    record Writing(UUID playerId, UUID eventId, UUID outcomeId, Integer highMinimum, boolean voided) {
+        public Writing(UUID playerId, UUID eventId, UUID outcomeId, Integer highMinimum) {
+            this(playerId, eventId, outcomeId, highMinimum, false);
+        }
+
+        public Writing voidWriting() {
+            return new Writing(playerId, eventId, outcomeId, null, true);
+        }
+    }
 
     Optional<Writing> writing(UUID gameId, int eraNumber);
 
     void saveWriting(UUID gameId, int eraNumber, Writing writing);
+
+    record Reservation(UUID playerId, UUID catalogEventId, int outcomeIndex) {}
+
+    Optional<Reservation> reservation(UUID gameId, int eraNumber);
+
+    boolean reserve(UUID gameId, int eraNumber, Reservation reservation);
 
     void add(UUID eventId, UUID gameId, int eraNumber, int revealIndex);
 

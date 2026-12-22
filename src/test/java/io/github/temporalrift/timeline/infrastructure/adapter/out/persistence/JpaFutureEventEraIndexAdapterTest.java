@@ -25,6 +25,7 @@ import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublish
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
@@ -87,6 +88,12 @@ class JpaFutureEventEraIndexAdapterTest {
         assertThat(eraIndex.open(reference)).isTrue();
         var writing = new Writing(UUID.randomUUID(), event, outcome, 61);
         eraIndex.saveWriting(game, 1, writing);
+        var reservation = new Reservation(writing.playerId(), UUID.randomUUID(), 1);
+        assertThat(eraIndex.reserve(game, 1, reservation)).isTrue();
+        assertThat(eraIndex.reserve(game, 1, new Reservation(writing.playerId(), UUID.randomUUID(), 0)))
+                .isFalse();
+        assertThat(eraIndex.reservation(game, 1)).contains(reservation);
+        assertThat(eraIndex.reservation(game, 2)).isEmpty();
         var cards = Map.of(event, new Print(Theme.SURVIVAL, List.of(Theme.POLITICS, Theme.CONFLICT)));
         var state = WeaverConnections.open(Lineage.EMPTY, reference, cards)
                 .thread(UUID.randomUUID(), new Target(event, outcome), false, true);
