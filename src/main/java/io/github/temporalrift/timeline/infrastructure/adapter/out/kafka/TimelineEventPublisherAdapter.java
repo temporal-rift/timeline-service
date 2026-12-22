@@ -82,7 +82,8 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
             case CorruptInversionConfirmed e -> publish("CorruptInversionConfirmed", mapper.toWire(e), event);
             case AnnihilationResolved e -> publish("AnnihilationResolved", mapper.toWire(e), event);
             case EraOpeningPublished e -> publish("EraOpeningPublished", mapper.toWire(e), event);
-            case WeaverConnectionStatePublished e -> publish("WeaverConnectionStatePublished", mapper.toWire(e), event);
+            case WeaverConnectionStatePublished connections ->
+                publish("WeaverConnectionStatePublished", mapper.toWire(connections), event);
             case ForesightWritingStateChanged e -> publish("ForesightWritingStateChanged", mapper.toWire(e), event);
             case MimicCopyResolved e -> publish("MimicCopyResolved", mapper.toWire(e), event);
             case ChainLinkThreadedEvent e -> publish("ChainLinkThreaded", mapper.toWire(e), event);

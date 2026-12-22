@@ -91,6 +91,8 @@ import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.TapestryState;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.ThreadStatus;
 
 @ExtendWith(MockitoExtension.class)
 class ReplayRoundActionsCommandHandlerTest {
@@ -275,9 +277,8 @@ class ReplayRoundActionsCommandHandlerTest {
                 .saveConnections(
                         eq(GAME_ID),
                         eq(ERA_NUMBER),
-                        argThat(c -> c.tapestrySpent()
-                                && !c.guarded()
-                                && c.pending().outcomeId().equals(x)));
+                        argThat(state -> state.tapestry() == TapestryState.SPENT
+                                && state.pending().outcomeId().equals(x)));
     }
 
     @Test
@@ -372,38 +373,40 @@ class ReplayRoundActionsCommandHandlerTest {
     @ParameterizedTest
     @CsvSource({"THREAD,false", "REWEAVE,false", "THREAD,true", "REWEAVE,true"})
     void privatelyRejectsErasedDestinationOnlyForUncancelledMovement(String kind, boolean cancelled) {
-        var id = UUID.randomUUID();
-        var x = UUID.randomUUID();
-        var y = UUID.randomUUID();
+        var eventId = UUID.randomUUID();
+        var targetOutcome = UUID.randomUUID();
+        var alternateOutcome = UUID.randomUUID();
         var player = UUID.randomUUID();
-        var key = objectiveSecondRound(drafted(id, outcome(x, 50), outcome(y, 30), outcome(UUID.randomUUID(), 20)));
+        var key = objectiveSecondRound(drafted(
+                eventId, outcome(targetOutcome, 50), outcome(alternateOutcome, 30), outcome(UUID.randomUUID(), 20)));
         if (kind.equals("REWEAVE")) {
-            pending(player, id, y, false);
+            pending(player, eventId, alternateOutcome, false);
         }
-        var action = specialActionBy(player, kind, id, x);
+        var action = specialActionBy(player, kind, eventId, targetOutcome);
         handler.receive(
                 key,
                 new FrozenRound(
-                        List.of(action, specialAction("ANNIHILATE", id, x)),
+                        List.of(action, specialAction("ANNIHILATE", eventId, targetOutcome)),
                         cancelled ? Set.of(action.envelopeEventId()) : Set.of()));
         then(publisher).should(times(cancelled ? 0 : 1)).publish(argThat(message -> switch (message.payload()) {
             case ThreadRejectedEvent fact ->
                 kind.equals("THREAD")
                         && fact.playerId().equals(player)
-                        && fact.outcomeId().equals(x);
+                        && fact.outcomeId().equals(targetOutcome);
             case SpecialRejectedEvent fact ->
                 kind.equals(fact.specialAction())
                         && fact.playerId().equals(player)
-                        && fact.targetOutcomeId().equals(x);
+                        && fact.targetOutcomeId().equals(targetOutcome);
             default -> false;
         }));
     }
 
     @Test
     void privatelyRejectsGuardWithoutPendingLink() {
-        var id = UUID.randomUUID();
+        var eventId = UUID.randomUUID();
         var actor = UUID.randomUUID();
-        var key = objectiveSecondRound(drafted(id, outcome(UUID.randomUUID(), 50), outcome(UUID.randomUUID(), 50)));
+        var key =
+                objectiveSecondRound(drafted(eventId, outcome(UUID.randomUUID(), 50), outcome(UUID.randomUUID(), 50)));
         handler.receive(key, new FrozenRound(List.of(specialActionBy(actor, "TAPESTRY", null, null)), Set.of()));
         then(publisher)
                 .should()
@@ -415,15 +418,16 @@ class ReplayRoundActionsCommandHandlerTest {
     @Test
     void rejectsAnotherTapestryAfterRoundTwoConsumedTheGuard() {
         var actor = UUID.randomUUID();
-        var id = UUID.randomUUID();
-        var x = UUID.randomUUID();
-        var second = objectiveSecondRound(
-                drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20)));
-        pending(actor, id, x, true);
-        handler.receive(second, new FrozenRound(List.of(specialAction("ANNIHILATE", id, x)), Set.of()));
+        var eventId = UUID.randomUUID();
+        var targetOutcome = UUID.randomUUID();
+        var second = objectiveSecondRound(drafted(
+                eventId, outcome(targetOutcome, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20)));
+        pending(actor, eventId, targetOutcome, true);
+        handler.receive(
+                second, new FrozenRound(List.of(specialAction("ANNIHILATE", eventId, targetOutcome)), Set.of()));
         var saved = ArgumentCaptor.forClass(WeaverConnections.class);
         then(eraIndex).should().saveConnections(eq(GAME_ID), eq(ERA_NUMBER), saved.capture());
-        assertThat(saved.getValue().tapestrySpent()).isTrue();
+        assertThat(saved.getValue().tapestry()).isEqualTo(TapestryState.SPENT);
         given(eraIndex.connections(GAME_ID, ERA_NUMBER)).willReturn(Optional.of(saved.getValue()));
         var third = new Coordinate(GAME_ID, ERA_NUMBER, 3);
         given(handoffs.lock(second)).willReturn(Handoff.PROCESSED);
@@ -440,29 +444,30 @@ class ReplayRoundActionsCommandHandlerTest {
                 .saveConnections(eq(GAME_ID), eq(ERA_NUMBER), argThat(WeaverConnections::guarded));
     }
 
-    private void pending(UUID weaver, UUID id, UUID x, boolean guard) {
+    private void pending(UUID weaver, UUID eventId, UUID targetOutcome, boolean guard) {
         var links = List.of(
                 new Link(UUID.randomUUID(), UUID.randomUUID(), 1), new Link(UUID.randomUUID(), UUID.randomUUID(), 2));
         var lineage = new Lineage(weaver, links, links, List.of(Theme.POLITICS, Theme.SURVIVAL));
+        var threaded = WeaverConnections.atOpening(lineage, Map.of(), List.of(eventId))
+                .thread(weaver, new Target(eventId, targetOutcome), ThreadStatus.LIVE);
         given(eraIndex.connections(GAME_ID, ERA_NUMBER))
-                .willReturn(Optional.of(
-                        new WeaverConnections(lineage, Map.of(), List.of(id), new Target(id, x), guard, false, null)));
+                .willReturn(Optional.of(guard ? threaded.arm(weaver) : threaded));
     }
 
     @ParameterizedTest
     @CsvSource({"true,50", "false,45"})
     void matchingInfluenceJoinsOrdinaryPush(boolean matching, int expected) {
-        var id = UUID.randomUUID();
-        var x = UUID.randomUUID();
+        var eventId = UUID.randomUUID();
+        var targetOutcome = UUID.randomUUID();
         var actor = UUID.randomUUID();
-        var event = drafted(id, outcome(x, 35), outcome(UUID.randomUUID(), 40), outcome(UUID.randomUUID(), 25));
+        var event = drafted(
+                eventId, outcome(targetOutcome, 35), outcome(UUID.randomUUID(), 40), outcome(UUID.randomUUID(), 25));
         var key = objectiveSecondRound(event);
         if (matching) {
             var links = List.of(new Link(UUID.randomUUID(), UUID.randomUUID(), 1));
             var lineage = new Lineage(actor, links, links, List.of(Theme.POLITICS, Theme.SURVIVAL));
             given(eraIndex.connections(GAME_ID, ERA_NUMBER))
-                    .willReturn(Optional.of(
-                            new WeaverConnections(lineage, Map.of(), List.of(id), null, false, false, null)));
+                    .willReturn(Optional.of(WeaverConnections.atOpening(lineage, Map.of(), List.of(eventId))));
             given(rules.objectiveMarkThreadShift()).willReturn(5);
         }
         given(rules.pushShift(CardGrade.I)).willReturn(10);
@@ -470,20 +475,21 @@ class ReplayRoundActionsCommandHandlerTest {
                 key,
                 new FrozenRound(
                         List.of(
-                                specialActionBy(actor, "THREAD", id, x),
-                                cardPlayedByGraded(actor, "PUSH", CardGrade.I, id, null, x)),
+                                specialActionBy(actor, "THREAD", eventId, targetOutcome),
+                                cardPlayedByGraded(actor, "PUSH", CardGrade.I, eventId, null, targetOutcome)),
                         Set.of()));
-        assertThat(probabilityOf(event, x)).isEqualTo(expected);
+        assertThat(probabilityOf(event, targetOutcome)).isEqualTo(expected);
         then(weaverChainSaga).shouldHaveNoInteractions();
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void rallyBoostsOnlyAnotherPlayersMatchingThread(boolean ally) {
-        var id = UUID.randomUUID();
-        var x = UUID.randomUUID();
+        var eventId = UUID.randomUUID();
+        var targetOutcome = UUID.randomUUID();
         var actor = UUID.randomUUID();
-        var event = drafted(id, outcome(x, 35), outcome(UUID.randomUUID(), 40), outcome(UUID.randomUUID(), 25));
+        var event = drafted(
+                eventId, outcome(targetOutcome, 35), outcome(UUID.randomUUID(), 40), outcome(UUID.randomUUID(), 25));
         var key = new Coordinate(GAME_ID, ERA_NUMBER, 1);
         var links = List.of(new Link(UUID.randomUUID(), UUID.randomUUID(), 1));
         var lineage = new Lineage(actor, links, links, List.of(Theme.POLITICS, Theme.SURVIVAL));
@@ -492,11 +498,10 @@ class ReplayRoundActionsCommandHandlerTest {
                 .willReturn(Optional.of(new EraOpeningPublished(
                         GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
         given(eraIndex.connections(GAME_ID, ERA_NUMBER))
-                .willReturn(
-                        Optional.of(new WeaverConnections(lineage, Map.of(), List.of(id), null, false, false, null)));
+                .willReturn(Optional.of(WeaverConnections.atOpening(lineage, Map.of(), List.of(eventId))));
         given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
         given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 2))).willReturn(Handoff.EMPTY);
-        given(futureEvents.findById(id)).willReturn(event);
+        given(futureEvents.findById(eventId)).willReturn(event);
         given(rules.objectiveMarkThreadShift()).willReturn(5);
         if (ally) {
             given(rules.rallyMultiplier()).willReturn(1.5);
@@ -505,17 +510,16 @@ class ReplayRoundActionsCommandHandlerTest {
                 key,
                 new FrozenRound(
                         List.of(
-                                specialActionBy(actor, "THREAD", id, x),
-                                rally(ally ? UUID.randomUUID() : actor, id, x)),
+                                specialActionBy(actor, "THREAD", eventId, targetOutcome),
+                                rally(ally ? UUID.randomUUID() : actor, eventId, targetOutcome)),
                         Set.of()));
-        assertThat(probabilityOf(event, x)).isEqualTo(ally ? 43 : 40);
+        assertThat(probabilityOf(event, targetOutcome)).isEqualTo(ally ? 43 : 40);
     }
 
     private Coordinate objectiveSecondRound(FutureEvent event) {
         lenient()
                 .when(eraIndex.connections(GAME_ID, ERA_NUMBER))
-                .thenReturn(Optional.of(
-                        new WeaverConnections(Lineage.EMPTY, Map.of(), List.of(), null, false, false, null)));
+                .thenReturn(Optional.of(WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of())));
         var key = new Coordinate(GAME_ID, ERA_NUMBER, 2);
         given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
         given(eraIndex.opening(GAME_ID, ERA_NUMBER))

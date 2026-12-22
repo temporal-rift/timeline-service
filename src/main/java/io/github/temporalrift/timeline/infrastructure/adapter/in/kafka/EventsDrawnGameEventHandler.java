@@ -187,8 +187,10 @@ class EventsDrawnGameEventHandler {
                         .map(futureEvents::findById)
                         .map(EraOpeningPublished.Event::snapshot)
                         .toList());
-        var previousState =
-                era == 1 ? null : eraIndex.connections(gameId, era - 1).orElseThrow();
+        var previousState = era == 1
+                ? null
+                : eraIndex.connections(gameId, era - 1)
+                        .orElseThrow(() -> new IllegalStateException("Missing Weaver state for previous era"));
         var prior = previousState == null ? WeaverConnections.Lineage.EMPTY : previousState.lineage();
         var cards = new LinkedHashMap<UUID, WeaverConnections.Print>();
         for (var card : payload.events()) {
@@ -216,7 +218,7 @@ class EventsDrawnGameEventHandler {
         return new WeaverConnections.Print(
                 Theme.valueOf(card.theme().name()),
                 card.successorThemes().stream()
-                        .map(t -> Theme.valueOf(t.name()))
+                        .map(theme -> Theme.valueOf(theme.name()))
                         .toList());
     }
 

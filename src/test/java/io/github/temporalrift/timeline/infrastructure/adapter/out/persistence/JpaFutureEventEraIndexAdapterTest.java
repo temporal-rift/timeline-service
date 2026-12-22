@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ContextConfiguration;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -29,6 +30,8 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.W
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Print;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.TapestryState;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.ThreadStatus;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -38,6 +41,9 @@ class JpaFutureEventEraIndexAdapterTest {
 
     @Autowired
     FutureEventEraIndexPort eraIndex;
+
+    @Autowired
+    JdbcClient jdbc;
 
     @Test
     void consumedTapestrySurvivesReload() {
@@ -59,14 +65,25 @@ class JpaFutureEventEraIndexAdapterTest {
                 new Link(UUID.randomUUID(), UUID.randomUUID(), 1), new Link(UUID.randomUUID(), UUID.randomUUID(), 2));
         var lineage = new Lineage(player, links, links, List.of(Theme.SURVIVAL, Theme.ANOMALY));
         var cards = Map.of(event, new Print(Theme.SURVIVAL, List.of(Theme.POLITICS, Theme.CONFLICT)));
-        var spent = WeaverConnections.open(lineage, opening, cards)
-                .thread(player, new Target(event, outcome), false, true)
-                .arm(player)
-                .disarm();
+        var armed = WeaverConnections.open(lineage, opening, cards)
+                .thread(player, new Target(event, outcome), ThreadStatus.LIVE)
+                .arm(player);
+        eraIndex.saveConnections(game, 3, armed);
+        assertThat(eraIndex.connections(game, 3)).contains(armed);
+        assertThat(storedTapestry(game)).isEqualTo("true:false");
+        var spent = armed.disarm();
         eraIndex.saveConnections(game, 3, spent);
+        assertThat(storedTapestry(game)).isEqualTo("false:true");
         var restored = eraIndex.connections(game, 3).orElseThrow();
-        assertThat(restored.tapestrySpent()).isTrue();
+        assertThat(restored.tapestry()).isEqualTo(TapestryState.SPENT);
         assertThat(restored.arm(player).protects(event, outcome)).isFalse();
+    }
+
+    private String storedTapestry(UUID game) {
+        return jdbc.sql("""
+                        SELECT (connections::jsonb ->> 'guarded') || ':' || (connections::jsonb ->> 'tapestrySpent')
+                        FROM objective_era WHERE game_id=?
+                        """).param(game).query(String.class).single();
     }
 
     @Test
@@ -89,8 +106,9 @@ class JpaFutureEventEraIndexAdapterTest {
         eraIndex.saveWriting(game, 1, writing);
         var cards = Map.of(event, new Print(Theme.SURVIVAL, List.of(Theme.POLITICS, Theme.CONFLICT)));
         var state = WeaverConnections.open(Lineage.EMPTY, reference, cards)
-                .thread(UUID.randomUUID(), new Target(event, outcome), false, true);
+                .thread(UUID.randomUUID(), new Target(event, outcome), ThreadStatus.LIVE);
         eraIndex.saveConnections(game, 1, state);
+        assertThat(storedTapestry(game)).isEqualTo("false:false");
         assertThat(eraIndex.connections(game, 1)).contains(state);
         assertThat(eraIndex.connections(game, 2)).isEmpty();
         assertThat(eraIndex.open(new EraOpeningPublished(game, 1, List.of()))).isFalse();

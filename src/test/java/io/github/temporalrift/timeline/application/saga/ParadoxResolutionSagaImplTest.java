@@ -1545,8 +1545,8 @@ class ParadoxResolutionSagaImplTest {
     private ParadoxResolutionPhase objectiveDeadHeat(UUID id, List<UUID> outcomes, List<Submission> submissions) {
         given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
         given(eraIndex.connections(GAME_ID, ERA_NUMBER))
-                .willReturn(Optional.of(new WeaverConnections(
-                        WeaverConnections.Lineage.EMPTY, Map.of(), List.of(), null, false, false, null)));
+                .willReturn(
+                        Optional.of(WeaverConnections.atOpening(WeaverConnections.Lineage.EMPTY, Map.of(), List.of())));
         return ParadoxResolutionPhase.withKnownRoster(
                 UUID.randomUUID(),
                 GAME_ID,

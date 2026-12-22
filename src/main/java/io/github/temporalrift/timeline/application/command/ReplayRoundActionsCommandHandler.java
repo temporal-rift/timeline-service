@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
@@ -68,6 +69,7 @@ import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.ThreadStatus;
 
 /**
  * Replays one round's buffered actions in strict priority-tier order: {@code NULLIFY -> (Round 1) MOMENTUM -> SEAL ->
@@ -108,7 +110,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * is made in the window before Round 1, so it precedes its declarer's Round 1 action; the rest follow identities.
      */
     private static final Comparator<BufferedAction> SIMULTANEOUS_ORDER = Comparator.comparing(
-                    (BufferedAction a) -> !isDeclaration(a))
+                    (BufferedAction action) -> !isDeclaration(action))
             .thenComparing(BufferedAction::playerId)
             .thenComparing(BufferedAction::kind)
             .thenComparing(BufferedAction::cardType, Comparator.nullsFirst(Comparator.naturalOrder()))
@@ -323,7 +325,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     private static void validateDenialWindow(FrozenRound input, int round, boolean finalEra) {
         var stalledBy = input.actions().stream()
-                .filter(a -> isCardType(a, CARD_TYPE_STALL))
+                .filter(action -> isCardType(action, CARD_TYPE_STALL))
                 .map(BufferedAction::playerId)
                 .collect(Collectors.toSet());
         if (!stalledBy.isEmpty() && (round == FINAL_ROUND || finalEra)) {
@@ -368,34 +370,38 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         int roundNumber = coordinate.roundNumber();
         var mode = events.mode;
         if (mode == ReplayMode.OBJECTIVE) {
-            events.connections = eraIndex.connections(gameId, eraNumber).orElseThrow();
+            events.connections = eraIndex.connections(gameId, eraNumber)
+                    .orElseThrow(() -> new IllegalStateException("Missing Weaver state during round replay"));
         }
         var original = events.connections;
         if (roundNumber == 1) {
             applyTier(
-                    sorted, cancelled, a -> isSpecial(a, SPECIAL_ACTION_MOMENTUM), a -> applyMomentumBonus(a, events));
+                    sorted,
+                    cancelled,
+                    action -> isSpecial(action, SPECIAL_ACTION_MOMENTUM),
+                    action -> applyMomentumBonus(action, events));
         }
-        applyTier(sorted, cancelled, a -> isSpecial(a, "SEAL"), a -> applySeal(a, events));
+        applyTier(sorted, cancelled, action -> isSpecial(action, "SEAL"), action -> applySeal(action, events));
         // A same-round Tapestry must already be armed when Annihilate reaches the pending outcome.
-        applyTier(sorted, cancelled, a -> isSpecial(a, SPECIAL_ACTION_TAPESTRY), a -> {
+        applyTier(sorted, cancelled, action -> isSpecial(action, SPECIAL_ACTION_TAPESTRY), action -> {
             if (mode == ReplayMode.OBJECTIVE) {
-                events.armTapestry(coordinate, a);
+                events.armTapestry(coordinate, action);
             } else {
-                weaverChainSaga.playTapestry(gameId, eraNumber, a.playerId());
+                weaverChainSaga.playTapestry(gameId, eraNumber, action.playerId());
             }
         });
         // Written before ANNIHILATE so a same-round Annihilate routes weight to a same-round writing.
         applyTier(
                 sorted,
                 cancelled,
-                a -> isSpecial(a, SPECIAL_ACTION_FORESIGHT),
-                a -> applyForesightWriting(gameId, eraNumber, roundNumber, a, events));
+                action -> isSpecial(action, SPECIAL_ACTION_FORESIGHT),
+                action -> applyForesightWriting(gameId, eraNumber, roundNumber, action, events));
         if (mode == ReplayMode.OBJECTIVE && roundNumber < FINAL_ROUND) {
             applyTier(
                     sorted,
                     cancelled,
-                    a -> isSpecial(a, "FULFILLMENT"),
-                    a -> armFulfillment(gameId, eraNumber, roundNumber, a, events));
+                    action -> isSpecial(action, "FULFILLMENT"),
+                    action -> armFulfillment(gameId, eraNumber, roundNumber, action, events));
         }
         applyAnnihilateTier(gameId, eraNumber, roundNumber, sorted, cancelled, events);
         applyCascadeTier(gameId, eraNumber, sorted, cancelled, events);
@@ -408,12 +414,12 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             applyTier(
                     sorted,
                     cancelled,
-                    a -> isSpecial(a, SPECIAL_ACTION_REWEAVE),
-                    a -> weaverChainSaga.playReweave(
-                            gameId, eraNumber, a.playerId(), a.targetEventId(), a.targetOutcomeId()));
+                    action -> isSpecial(action, SPECIAL_ACTION_REWEAVE),
+                    action -> weaverChainSaga.playReweave(
+                            gameId, eraNumber, action.playerId(), action.targetEventId(), action.targetOutcomeId()));
             acceptedThreads = resolveAcceptedThreads(gameId, eraNumber, sorted, cancelled);
-            events.removals.forEach(
-                    a -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, a.targetEventId(), a.targetOutcomeId()));
+            events.removals.forEach(action -> weaverChainSaga.annihilateOutcome(
+                    gameId, eraNumber, action.targetEventId(), action.targetOutcomeId()));
         }
         return acceptedThreads;
     }
@@ -421,14 +427,15 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private void replayActions(
             UUID gameId, int eraNumber, int roundNumber, FrozenRound input, ReplayEvents events, ReplayMode mode) {
         var submitted = input.actions().stream().sorted(SIMULTANEOUS_ORDER).toList();
-        var byEnvelopeId = submitted.stream().collect(Collectors.toMap(BufferedAction::envelopeEventId, a -> a));
+        var byEnvelopeId =
+                submitted.stream().collect(Collectors.toMap(BufferedAction::envelopeEventId, Function.identity()));
         var cancelled = input.cancelled();
         var sorted = excludeStalledTargets(submitted, cancelled, events);
         var eligibleActionByPlayer = indexActionsByPlayer(
                 mode == ReplayMode.SINGLE_SLOT
                         ? sorted
                         : sorted.stream()
-                                .filter(a -> a.kind() == ActionKind.CARD_PLAYED)
+                                .filter(action -> action.kind() == ActionKind.CARD_PLAYED)
                                 .toList());
 
         var acceptedThreads = resolveBeforeShifts(
@@ -460,19 +467,19 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                             .computeIfAbsent(thread.targetEventId(), _ -> new ArrayList<>())
                             .add(effect.get()));
         }
-        for (var a : sorted) {
-            if (!isLiveShifter(a, cancelled)) {
+        for (var action : sorted) {
+            if (!isLiveShifter(action, cancelled)) {
                 continue;
             }
-            events.find(a.targetEventId())
+            events.find(action.targetEventId())
                     .ifPresent(futureEvent -> effectsByEvent
-                            .computeIfAbsent(a.targetEventId(), _ -> new ArrayList<>())
+                            .computeIfAbsent(action.targetEventId(), _ -> new ArrayList<>())
                             .add(shifterEffect(
-                                    a,
+                                    action,
                                     futureEvent,
-                                    corruptTargets.containsKey(a.envelopeEventId()),
-                                    amplifyMultipliers.getOrDefault(a.envelopeEventId(), 1.0),
-                                    redirectedActions.contains(a.envelopeEventId()),
+                                    corruptTargets.containsKey(action.envelopeEventId()),
+                                    amplifyMultipliers.getOrDefault(action.envelopeEventId(), 1.0),
+                                    redirectedActions.contains(action.envelopeEventId()),
                                     rallies)));
         }
 
@@ -486,7 +493,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             events.shifted.add(eventId);
         }));
 
-        applyTier(sorted, cancelled, a -> isCardType(a, CARD_TYPE_STALL), a -> applyStall(a, events));
+        applyTier(
+                sorted, cancelled, action -> isCardType(action, CARD_TYPE_STALL), action -> applyStall(action, events));
 
         publishCorruptConfirmations(
                 gameId, eraNumber, roundNumber, byEnvelopeId, corruptTargets, tookEffectEnvelopeIds);
@@ -501,9 +509,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private List<BufferedAction> excludeStalledTargets(
             List<BufferedAction> submitted, Set<UUID> cancelled, ReplayEvents events) {
         var stalledEventIds = submitted.stream()
-                .filter(a -> !cancelled.contains(a.envelopeEventId()) && !isCardType(a, "SCAN"))
+                .filter(action -> !cancelled.contains(action.envelopeEventId()) && !isCardType(action, "SCAN"))
                 // Every effective Mimic copies a live transfer on the same event, which supplies its lookup.
-                .filter(a -> !isSpecial(a, SPECIAL_ACTION_MIMIC))
+                .filter(action -> !isSpecial(action, SPECIAL_ACTION_MIMIC))
                 .map(BufferedAction::targetEventId)
                 .filter(Objects::nonNull)
                 .distinct()
@@ -513,7 +521,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 .map(FutureEvent::id)
                 .collect(Collectors.toSet());
         return submitted.stream()
-                .filter(a -> isCardType(a, "SCAN") || !stalledEventIds.contains(a.targetEventId()))
+                .filter(action -> isCardType(action, "SCAN") || !stalledEventIds.contains(action.targetEventId()))
                 .toList();
     }
 
@@ -578,8 +586,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     private static List<ProbabilityStateRevealed.OutcomeState> toRevealedOutcomeStates(FutureEvent futureEvent) {
         return futureEvent.outcomes().stream()
-                .map(o -> new ProbabilityStateRevealed.OutcomeState(
-                        o.outcomeId(), o.probability(), o.annihilated(), o.sealed()))
+                .map(outcome -> new ProbabilityStateRevealed.OutcomeState(
+                        outcome.outcomeId(), outcome.probability(), outcome.annihilated(), outcome.sealed()))
                 .toList();
     }
 
@@ -605,9 +613,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     private AdjustedBandsPublished.EventState toBandedEventState(FutureEvent futureEvent) {
         var outcomes = futureEvent.outcomes().stream()
-                .map(o -> new AdjustedBandsPublished.OutcomeState(
-                        o.outcomeId(),
-                        ProbabilityBand.of(o.probability(), bandRules.bandLowMax(), bandRules.bandMediumMax())))
+                .map(outcome -> new AdjustedBandsPublished.OutcomeState(
+                        outcome.outcomeId(),
+                        ProbabilityBand.of(outcome.probability(), bandRules.bandLowMax(), bandRules.bandMediumMax())))
                 .toList();
         return new AdjustedBandsPublished.EventState(futureEvent.id(), outcomes);
     }
@@ -642,9 +650,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             Set<UUID> cancelled,
             Predicate<BufferedAction> matches,
             Consumer<BufferedAction> apply) {
-        for (var a : sorted) {
-            if (matches.test(a) && !cancelled.contains(a.envelopeEventId())) {
-                apply.accept(a);
+        for (var action : sorted) {
+            if (matches.test(action) && !cancelled.contains(action.envelopeEventId())) {
+                apply.accept(action);
             }
         }
     }
@@ -653,23 +661,23 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * Nothing reads or changes current-era weights before Round 1 replays, so this still lands on declaration-time
      * weights while letting a Round 1 NULLIFY naming the declarer skip it instead of reversing it.
      */
-    private void applyMomentumBonus(BufferedAction a, ReplayEvents events) {
-        events.find(a.targetEventId()).ifPresent(futureEvent -> {
-            events.trackEarlyShift(a.targetEventId());
+    private void applyMomentumBonus(BufferedAction action, ReplayEvents events) {
+        events.find(action.targetEventId()).ifPresent(futureEvent -> {
+            events.trackEarlyShift(action.targetEventId());
             futureEvents.append(
-                    a.targetEventId(),
+                    action.targetEventId(),
                     futureEvent.applyShift(
-                            new ProbabilityShift.Push(a.targetOutcomeId()),
+                            new ProbabilityShift.Push(action.targetOutcomeId()),
                             rules.momentumBonus(),
                             rules.probabilityFloor(),
                             rules.probabilityCeiling()));
         });
     }
 
-    private void applySeal(BufferedAction a, ReplayEvents events) {
-        events.find(a.targetEventId())
+    private void applySeal(BufferedAction action, ReplayEvents events) {
+        events.find(action.targetEventId())
                 .ifPresent(futureEvent ->
-                        futureEvents.append(a.targetEventId(), futureEvent.sealOutcome(a.targetOutcomeId())));
+                        futureEvents.append(action.targetEventId(), futureEvent.sealOutcome(action.targetOutcomeId())));
     }
 
     /**
@@ -682,8 +690,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * published.
      */
     private void applyForesightWriting(
-            UUID gameId, int eraNumber, int roundNumber, BufferedAction a, ReplayEvents events) {
-        if (a.targetEventId() == null || a.targetOutcomeId() == null) {
+            UUID gameId, int eraNumber, int roundNumber, BufferedAction action, ReplayEvents events) {
+        if (action.targetEventId() == null || action.targetOutcomeId() == null) {
             return;
         }
         if (events.mode == ReplayMode.OBJECTIVE
@@ -691,7 +699,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 : roundNumber > factionBetWindow.factionBetLatestRound()) {
             return;
         }
-        var target = events.find(a.targetEventId());
+        var target = events.find(action.targetEventId());
         if (target.isEmpty() || target.get().writtenOutcome().isPresent()) {
             return;
         }
@@ -700,10 +708,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 : writingsThisEra(gameId, eraNumber, events) >= foresightRules.writingsPerEra()) {
             return;
         }
-        target.get().writeOutcome(a.targetOutcomeId(), roundNumber).ifPresent(written -> {
-            futureEvents.append(a.targetEventId(), written);
+        target.get().writeOutcome(action.targetOutcomeId(), roundNumber).ifPresent(written -> {
+            futureEvents.append(action.targetEventId(), written);
             if (events.mode == ReplayMode.OBJECTIVE) {
-                var writing = new Writing(a.playerId(), a.targetEventId(), a.targetOutcomeId(), null);
+                var writing = new Writing(action.playerId(), action.targetEventId(), action.targetOutcomeId(), null);
                 eraIndex.saveWriting(gameId, eraNumber, writing);
                 publishWriting(gameId, eraNumber, writing, State.ACTIVE);
             }
@@ -712,16 +720,20 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     private void armFulfillment(UUID gameId, int era, int round, BufferedAction action, ReplayEvents events) {
         eraIndex.writing(gameId, era)
-                .filter(w -> w.playerId().equals(action.playerId()) && w.highMinimum() == null)
-                .filter(w -> events.find(w.eventId())
-                        .filter(event -> event.isEligible(w.outcomeId()) && !event.stalled())
+                .filter(writing -> writing.playerId().equals(action.playerId()) && writing.highMinimum() == null)
+                .filter(writing -> events.find(writing.eventId())
+                        .filter(event -> event.isEligible(writing.outcomeId()) && !event.stalled())
                         .flatMap(FutureEvent::writtenOutcome)
                         .filter(written -> written.roundNumber() < round)
                         .isPresent())
-                .ifPresent(w -> eraIndex.saveWriting(
+                .ifPresent(writing -> eraIndex.saveWriting(
                         gameId,
                         era,
-                        new Writing(w.playerId(), w.eventId(), w.outcomeId(), bandRules.bandMediumMax() + 1)));
+                        new Writing(
+                                writing.playerId(),
+                                writing.eventId(),
+                                writing.outcomeId(),
+                                bandRules.bandMediumMax() + 1)));
     }
 
     private void publishWriting(UUID gameId, int era, Writing writing, State state) {
@@ -759,32 +771,33 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             Set<UUID> cancelled,
             ReplayEvents events) {
         var live = sorted.stream()
-                .filter(a -> isSpecial(a, SPECIAL_ACTION_ANNIHILATE) && !cancelled.contains(a.envelopeEventId()))
+                .filter(action ->
+                        isSpecial(action, SPECIAL_ACTION_ANNIHILATE) && !cancelled.contains(action.envelopeEventId()))
                 .toList();
         var protectedAttempts =
                 events.mode == ReplayMode.OBJECTIVE ? feasibleProtection(live, events) : Set.<BufferedAction>of();
         // Read before any of this round's Annihilates apply, so neither value depends on submission order.
         var resolutions = new LinkedHashMap<BufferedAction, AnnihilationResolved>();
-        for (var a : live) {
-            if (a.targetOutcomeId() != null) {
-                events.find(a.targetEventId())
+        for (var action : live) {
+            if (action.targetOutcomeId() != null) {
+                events.find(action.targetEventId())
                         .ifPresent(futureEvent -> resolutions.put(
-                                a,
+                                action,
                                 snapshotAnnihilation(
                                         gameId,
                                         eraNumber,
                                         roundNumber,
-                                        a,
+                                        action,
                                         futureEvent,
                                         events.mode == ReplayMode.OBJECTIVE,
-                                        futureEvent.isEligible(a.targetOutcomeId())
+                                        futureEvent.isEligible(action.targetOutcomeId())
                                                 && (events.mode == ReplayMode.OBJECTIVE
-                                                        ? protectedAttempts.contains(a)
+                                                        ? protectedAttempts.contains(action)
                                                         : weaverChainSaga.blockAnnihilate(
                                                                 gameId,
                                                                 eraNumber,
-                                                                a.targetEventId(),
-                                                                a.targetOutcomeId())))));
+                                                                action.targetEventId(),
+                                                                action.targetOutcomeId())))));
             }
         }
         // Each event's Annihilates are judged by their combined erasure, so submission order never decides which one
@@ -792,7 +805,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         // appended, Weaver saga not notified, nothing spent) and keep their pre-read resolution unpublished.
         var rejectedActions = new HashSet<BufferedAction>();
         resolutions.keySet().stream()
-                .filter(a -> !resolutions.get(a).blockedByChainProtection())
+                .filter(action -> !resolutions.get(action).blockedByChainProtection())
                 .collect(Collectors.groupingBy(BufferedAction::targetEventId, LinkedHashMap::new, Collectors.toList()))
                 .forEach((eventId, actions) -> events.find(eventId)
                         .ifPresent(futureEvent -> rejectedActions.addAll(annihilateTogether(
@@ -812,7 +825,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private Set<BufferedAction> feasibleProtection(List<BufferedAction> live, ReplayEvents events) {
         var guarded = new LinkedHashSet<BufferedAction>();
         var grouped = live.stream()
-                .filter(a -> a.targetOutcomeId() != null && a.targetEventId() != null)
+                .filter(action -> action.targetOutcomeId() != null && action.targetEventId() != null)
                 .collect(Collectors.groupingBy(BufferedAction::targetEventId));
         grouped.forEach((id, attempts) -> events.find(id)
                 .ifPresent(event -> guarded.addAll(protectedAttempts(events.connections, event, attempts))));
@@ -885,7 +898,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             List<BufferedAction> actions,
             ReplayEvents events) {
         var fresh = actions.stream()
-                .filter(a -> !futureEvent.isAnnihilated(a.targetOutcomeId()))
+                .filter(action -> !futureEvent.isAnnihilated(action.targetOutcomeId()))
                 .toList();
         if (fresh.isEmpty()) {
             return List.of();
@@ -900,7 +913,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                         ? ErasureRedistribution.writtenOutcomeFirst(roundNumber)
                         : ErasureRedistribution.proportional();
         if (!futureEvent.canAnnihilate(targets, floor, ceiling, redistribution)) {
-            fresh.forEach(a -> publishAnnihilateRejected(gameId, eraNumber, a));
+            fresh.forEach(action -> publishAnnihilateRejected(gameId, eraNumber, action));
             return fresh;
         }
         events.trackEarlyShift(eventId);
@@ -908,11 +921,11 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         if (events.mode == ReplayMode.OBJECTIVE) {
             events.removals.addAll(fresh);
             eraIndex.writing(gameId, eraNumber)
-                    .filter(w -> w.eventId().equals(eventId) && targets.contains(w.outcomeId()))
-                    .ifPresent(w -> {
+                    .filter(writing -> writing.eventId().equals(eventId) && targets.contains(writing.outcomeId()))
+                    .ifPresent(writing -> {
                         eraIndex.saveWriting(
-                                gameId, eraNumber, new Writing(w.playerId(), eventId, w.outcomeId(), null));
-                        publishWriting(gameId, eraNumber, w, State.VOIDED);
+                                gameId, eraNumber, new Writing(writing.playerId(), eventId, writing.outcomeId(), null));
+                        publishWriting(gameId, eraNumber, writing, State.VOIDED);
                     });
         } else {
             targets.forEach(outcomeId -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, eventId, outcomeId));
@@ -920,20 +933,20 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         return List.of();
     }
 
-    private void publishAnnihilateRejected(UUID gameId, int eraNumber, BufferedAction a) {
+    private void publishAnnihilateRejected(UUID gameId, int eraNumber, BufferedAction action) {
         publisher.publish(TimelineEventEnvelope.create(
-                a.targetEventId(),
+                action.targetEventId(),
                 FUTURE_EVENT_AGGREGATE_TYPE,
                 gameId,
                 TimelineEventEnvelope.SCHEMA_VERSION_V1,
                 new SpecialRejectedEvent(
                         gameId,
                         eraNumber,
-                        a.playerId(),
+                        action.playerId(),
                         SPECIAL_ACTION_ANNIHILATE,
                         null,
-                        a.targetEventId(),
-                        a.targetOutcomeId(),
+                        action.targetEventId(),
+                        action.targetOutcomeId(),
                         SpecialRejectedEvent.REASON_ERASURE_OUT_OF_BOUNDS),
                 clock));
     }
@@ -947,37 +960,38 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      */
     private void applyCascadeTier(
             UUID gameId, int eraNumber, List<BufferedAction> sorted, Set<UUID> cancelled, ReplayEvents events) {
-        for (var a : sorted) {
-            if (!isSpecial(a, SPECIAL_ACTION_CASCADE) || cancelled.contains(a.envelopeEventId())) {
+        for (var action : sorted) {
+            if (!isSpecial(action, SPECIAL_ACTION_CASCADE) || cancelled.contains(action.envelopeEventId())) {
                 continue;
             }
-            if (a.targetEventId() != null && a.targetOutcomeId() != null) {
+            if (action.targetEventId() != null && action.targetOutcomeId() != null) {
                 if (events.mode != ReplayMode.OBJECTIVE
-                        || events.find(a.targetEventId())
-                                .filter(event -> event.isAnnihilated(a.targetOutcomeId()))
+                        || events.find(action.targetEventId())
+                                .filter(event -> event.isAnnihilated(action.targetOutcomeId()))
                                 .isPresent()) {
-                    cascadeCarryForward.arm(gameId, eraNumber, a.playerId(), a.targetEventId(), a.targetOutcomeId());
+                    cascadeCarryForward.arm(
+                            gameId, eraNumber, action.playerId(), action.targetEventId(), action.targetOutcomeId());
                 }
             } else {
-                publishCascadeMissingCoordinate(gameId, eraNumber, a);
+                publishCascadeMissingCoordinate(gameId, eraNumber, action);
             }
         }
     }
 
-    private void publishCascadeMissingCoordinate(UUID gameId, int eraNumber, BufferedAction a) {
+    private void publishCascadeMissingCoordinate(UUID gameId, int eraNumber, BufferedAction action) {
         publisher.publish(TimelineEventEnvelope.create(
-                a.playerId(),
+                action.playerId(),
                 FUTURE_EVENT_AGGREGATE_TYPE,
                 gameId,
                 TimelineEventEnvelope.SCHEMA_VERSION_V1,
                 new SpecialRejectedEvent(
                         gameId,
                         eraNumber,
-                        a.playerId(),
+                        action.playerId(),
                         SPECIAL_ACTION_CASCADE,
                         null,
-                        a.targetEventId(),
-                        a.targetOutcomeId(),
+                        action.targetEventId(),
+                        action.targetOutcomeId(),
                         "MISSING_COORDINATE"),
                 clock));
     }
@@ -995,9 +1009,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 continue;
             }
             sorted.stream()
-                    .filter(c -> !cancelled.contains(c.envelopeEventId()))
-                    .filter(c -> c.kind() == ActionKind.CARD_PLAYED && CORRUPT_INVERTIBLE_TYPES.contains(c.cardType()))
-                    .filter(c -> Objects.equals(corrupt.targetPlayerId(), c.playerId()))
+                    .filter(candidate -> !cancelled.contains(candidate.envelopeEventId()))
+                    .filter(candidate -> candidate.kind() == ActionKind.CARD_PLAYED
+                            && CORRUPT_INVERTIBLE_TYPES.contains(candidate.cardType()))
+                    .filter(candidate -> Objects.equals(corrupt.targetPlayerId(), candidate.playerId()))
                     .findFirst()
                     .ifPresent(correlated ->
                             targets.put(correlated.envelopeEventId(), new CorruptCorrelation(corrupt.playerId())));
@@ -1020,11 +1035,12 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 continue;
             }
             var transfer = sorted.stream()
-                    .filter(c -> !cancelled.contains(c.envelopeEventId()))
-                    .filter(c -> c.kind() == ActionKind.CARD_PLAYED && DIRECT_TRANSFER_TYPES.contains(c.cardType()))
-                    .filter(c -> !Objects.equals(c.playerId(), mimic.playerId()))
-                    .filter(c -> Objects.equals(c.targetEventId(), mimic.targetEventId()))
-                    .filter(c -> Objects.equals(c.targetOutcomeId(), mimic.targetOutcomeId()))
+                    .filter(candidate -> !cancelled.contains(candidate.envelopeEventId()))
+                    .filter(candidate -> candidate.kind() == ActionKind.CARD_PLAYED
+                            && DIRECT_TRANSFER_TYPES.contains(candidate.cardType()))
+                    .filter(candidate -> !Objects.equals(candidate.playerId(), mimic.playerId()))
+                    .filter(candidate -> Objects.equals(candidate.targetEventId(), mimic.targetEventId()))
+                    .filter(candidate -> Objects.equals(candidate.targetOutcomeId(), mimic.targetOutcomeId()))
                     .min(strongestMimicCandidateFirst());
             correlations.put(mimic, transfer);
         }
@@ -1033,8 +1049,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     /** Largest configured base magnitude, then lowest player id — never submission time. */
     private Comparator<BufferedAction> strongestMimicCandidateFirst() {
-        return Comparator.<BufferedAction>comparingInt(
-                        c -> -Math.abs(baseMagnitude(ShiftKind.valueOf(c.cardType()), c.grade())))
+        return Comparator.<BufferedAction>comparingInt(candidate ->
+                        -Math.abs(baseMagnitude(ShiftKind.valueOf(candidate.cardType()), candidate.grade())))
                 .thenComparing(BufferedAction::playerId);
     }
 
@@ -1060,9 +1076,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             UUID gameId, int eraNumber, List<BufferedAction> sorted, Set<UUID> cancelled) {
         // Sequential in replay order: playThread changes Weaver chain state, so each call must see the last.
         return sorted.stream()
-                .filter(a -> isSpecial(a, SPECIAL_ACTION_THREAD) && !cancelled.contains(a.envelopeEventId()))
-                .filter(a -> weaverChainSaga.playThread(
-                        gameId, eraNumber, a.playerId(), a.targetEventId(), a.targetOutcomeId()))
+                .filter(action ->
+                        isSpecial(action, SPECIAL_ACTION_THREAD) && !cancelled.contains(action.envelopeEventId()))
+                .filter(action -> weaverChainSaga.playThread(
+                        gameId, eraNumber, action.playerId(), action.targetEventId(), action.targetOutcomeId()))
                 .toList();
     }
 
@@ -1098,7 +1115,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     private static List<BufferedAction> resolveRallies(List<BufferedAction> sorted, Set<UUID> cancelled) {
         return sorted.stream()
-                .filter(a -> isSpecial(a, SPECIAL_ACTION_RALLY) && !cancelled.contains(a.envelopeEventId()))
+                .filter(action ->
+                        isSpecial(action, SPECIAL_ACTION_RALLY) && !cancelled.contains(action.envelopeEventId()))
                 .toList();
     }
 
@@ -1183,22 +1201,22 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * half-up to a whole point once, before Rally applies and before the floor/ceiling clamp.
      */
     private RoundEffect shifterEffect(
-            BufferedAction a,
+            BufferedAction action,
             FutureEvent futureEvent,
             boolean inverted,
             double amplifierMultiplier,
             boolean redirected,
             Rallies rallies) {
-        var effectiveKind = effectiveKind(ShiftKind.valueOf(a.cardType()), inverted);
-        var sourceOutcomeId = appliedSourceOutcomeId(effectiveKind, inverted, a);
-        var submittedTargetOutcomeId = appliedTargetOutcomeId(effectiveKind, inverted, a);
+        var effectiveKind = effectiveKind(ShiftKind.valueOf(action.cardType()), inverted);
+        var sourceOutcomeId = appliedSourceOutcomeId(effectiveKind, inverted, action);
+        var submittedTargetOutcomeId = appliedTargetOutcomeId(effectiveKind, inverted, action);
         var targetOutcomeId = redirected
                 ? redirectDestination(futureEvent, sourceOutcomeId, submittedTargetOutcomeId)
                 : submittedTargetOutcomeId;
         var shift = toProbabilityShift(effectiveKind, sourceOutcomeId, targetOutcomeId);
-        int amplifiedMagnitude = (int) Math.round(baseMagnitude(effectiveKind, a.grade()) * amplifierMultiplier);
-        int magnitude = rallyAdjustedMagnitude(rallies, a, effectiveKind, targetOutcomeId, amplifiedMagnitude);
-        return new RoundEffect(a.envelopeEventId(), new SimultaneousShift(shift, magnitude));
+        int amplifiedMagnitude = (int) Math.round(baseMagnitude(effectiveKind, action.grade()) * amplifierMultiplier);
+        int magnitude = rallyAdjustedMagnitude(rallies, action, effectiveKind, targetOutcomeId, amplifiedMagnitude);
+        return new RoundEffect(action.envelopeEventId(), new SimultaneousShift(shift, magnitude));
     }
 
     /**
@@ -1250,19 +1268,19 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     }
 
     /** {@code null} unless this is a SWING or COLLIDE, the two shifters with a source outcome. */
-    private static UUID appliedSourceOutcomeId(ShiftKind effectiveKind, boolean inverted, BufferedAction a) {
+    private static UUID appliedSourceOutcomeId(ShiftKind effectiveKind, boolean inverted, BufferedAction action) {
         return switch (effectiveKind) {
-            case SWING -> inverted ? a.targetOutcomeId() : a.sourceOutcomeId();
-            case COLLIDE -> a.sourceOutcomeId();
+            case SWING -> inverted ? action.targetOutcomeId() : action.sourceOutcomeId();
+            case COLLIDE -> action.sourceOutcomeId();
             case PUSH, SUPPRESS -> null;
         };
     }
 
-    private static UUID appliedTargetOutcomeId(ShiftKind effectiveKind, boolean inverted, BufferedAction a) {
+    private static UUID appliedTargetOutcomeId(ShiftKind effectiveKind, boolean inverted, BufferedAction action) {
         if (effectiveKind == ShiftKind.SWING && inverted) {
-            return a.sourceOutcomeId();
+            return action.sourceOutcomeId();
         }
-        return a.targetOutcomeId();
+        return action.targetOutcomeId();
     }
 
     private static ShiftKind effectiveKind(ShiftKind kind, boolean inverted) {
@@ -1296,12 +1314,12 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         };
     }
 
-    private void applyStall(BufferedAction a, ReplayEvents events) {
-        events.find(a.targetEventId()).ifPresent(futureEvent -> {
+    private void applyStall(BufferedAction action, ReplayEvents events) {
+        events.find(action.targetEventId()).ifPresent(futureEvent -> {
             if (futureEvent.resolved() || futureEvent.stalled()) {
                 return;
             }
-            futureEvents.append(a.targetEventId(), futureEvent.markStalled());
+            futureEvents.append(action.targetEventId(), futureEvent.markStalled());
         });
     }
 
@@ -1384,16 +1402,16 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         }
     }
 
-    private static boolean isDeclaration(BufferedAction a) {
-        return isSpecial(a, SPECIAL_ACTION_RALLY) || isSpecial(a, SPECIAL_ACTION_MOMENTUM);
+    private static boolean isDeclaration(BufferedAction action) {
+        return isSpecial(action, SPECIAL_ACTION_RALLY) || isSpecial(action, SPECIAL_ACTION_MOMENTUM);
     }
 
-    private static boolean isSpecial(BufferedAction a, String specialAction) {
-        return a.kind() == ActionKind.SPECIAL_ACTION_PLAYED && specialAction.equals(a.specialAction());
+    private static boolean isSpecial(BufferedAction action, String specialAction) {
+        return action.kind() == ActionKind.SPECIAL_ACTION_PLAYED && specialAction.equals(action.specialAction());
     }
 
-    private static boolean isCardType(BufferedAction a, String cardType) {
-        return a.kind() == ActionKind.CARD_PLAYED && cardType.equals(a.cardType());
+    private static boolean isCardType(BufferedAction action, String cardType) {
+        return action.kind() == ActionKind.CARD_PLAYED && cardType.equals(action.cardType());
     }
 
     /** Mutable aggregates and unavailable targets belong to one replay; later rounds load persisted state afresh. */
@@ -1403,85 +1421,101 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
         private void armTapestry(Coordinate round, BufferedAction action) {
             if (connections.tapestryUsed()) {
-                rejectConnection(round, action, "ALREADY_USED_THIS_ERA");
+                rejectSpecial(round, action, "ALREADY_USED_THIS_ERA");
                 return;
             }
             connections = connections.arm(action.playerId());
             if (!connections.guarded()) {
-                rejectConnection(round, action, connections.pending() == null ? "NO_PENDING_LINK" : "CHAIN_TOO_SHORT");
+                rejectSpecial(round, action, connections.pending() == null ? "NO_PENDING_LINK" : "CHAIN_TOO_SHORT");
             }
         }
 
-        private void rejectConnection(Coordinate round, BufferedAction action, String reason) {
-            var game = round.gameId();
-            int era = round.eraNumber();
-            Object fact = isSpecial(action, SPECIAL_ACTION_THREAD)
-                    ? new ThreadRejectedEvent(
-                            game,
-                            era,
-                            null,
-                            action.playerId(),
-                            action.targetEventId(),
-                            action.targetOutcomeId(),
-                            reason)
-                    : new SpecialRejectedEvent(
-                            game,
-                            era,
-                            action.playerId(),
-                            action.specialAction(),
-                            null,
-                            action.targetEventId(),
-                            action.targetOutcomeId(),
-                            reason);
+        private void rejectSpecial(Coordinate round, BufferedAction action, String reason) {
+            var gameId = round.gameId();
+            var rejection = new SpecialRejectedEvent(
+                    gameId,
+                    round.eraNumber(),
+                    action.playerId(),
+                    action.specialAction(),
+                    null,
+                    action.targetEventId(),
+                    action.targetOutcomeId(),
+                    reason);
             publisher.publish(TimelineEventEnvelope.create(
-                    game, ERA_AGGREGATE_TYPE, game, TimelineEventEnvelope.SCHEMA_VERSION_V1, fact, clock));
+                    gameId, ERA_AGGREGATE_TYPE, gameId, TimelineEventEnvelope.SCHEMA_VERSION_V1, rejection, clock));
+        }
+
+        private void rejectThread(Coordinate round, BufferedAction action, String reason) {
+            var gameId = round.gameId();
+            var rejection = new ThreadRejectedEvent(
+                    gameId,
+                    round.eraNumber(),
+                    null,
+                    action.playerId(),
+                    action.targetEventId(),
+                    action.targetOutcomeId(),
+                    reason);
+            publisher.publish(TimelineEventEnvelope.create(
+                    gameId, ERA_AGGREGATE_TYPE, gameId, TimelineEventEnvelope.SCHEMA_VERSION_V1, rejection, clock));
         }
 
         private List<BufferedAction> moveConnections(
                 Coordinate round, List<BufferedAction> submitted, Set<UUID> cancelled) {
-            var shifts = new ArrayList<BufferedAction>();
+            var matchingThreads = new ArrayList<BufferedAction>();
             for (var action : submitted) {
-                boolean thread = isSpecial(action, SPECIAL_ACTION_THREAD);
-                if (!thread && !isSpecial(action, SPECIAL_ACTION_REWEAVE)) {
-                    continue;
-                }
-                var target = new Target(action.targetEventId(), action.targetOutcomeId());
-                boolean blocked = cancelled.contains(action.envelopeEventId());
-                boolean live = !blocked && liveDestination(target);
-                var before = connections;
-                if (thread) {
-                    connections = connections.thread(action.playerId(), target, blocked, live);
-                } else if (live) {
-                    connections = connections.move(action.playerId(), target);
-                }
-                if (!blocked && (!live || before.equals(connections))) {
-                    rejectConnection(round, action, rejectionReason(thread, live, before));
-                } else if (thread && live && connections.matches().contains(target.eventId())) {
-                    shifts.add(action);
+                if (isSpecial(action, SPECIAL_ACTION_THREAD)) {
+                    resolveThread(round, action, cancelled).ifPresent(matchingThreads::add);
+                } else if (isSpecial(action, SPECIAL_ACTION_REWEAVE) && !cancelled.contains(action.envelopeEventId())) {
+                    resolveReweave(round, action);
                 }
             }
             // Keep the old coordinate addressable until every movement has been judged.
             for (var erased : removals) {
                 connections = connections.invalidate(new Target(erased.targetEventId(), erased.targetOutcomeId()));
             }
-            return shifts;
+            return matchingThreads;
+        }
+
+        private Optional<BufferedAction> resolveThread(Coordinate round, BufferedAction action, Set<UUID> cancelled) {
+            var target = new Target(action.targetEventId(), action.targetOutcomeId());
+            if (cancelled.contains(action.envelopeEventId())) {
+                connections = connections.thread(action.playerId(), target, ThreadStatus.CANCELLED);
+                return Optional.empty();
+            }
+            if (!liveDestination(target)) {
+                connections = connections.thread(action.playerId(), target, ThreadStatus.TARGET_REMOVED);
+                rejectThread(round, action, "INVALID_COORDINATE");
+                return Optional.empty();
+            }
+            var threaded = connections.thread(action.playerId(), target, ThreadStatus.LIVE);
+            if (threaded.equals(connections)) {
+                rejectThread(round, action, connections.pending() == null ? "EVENT_ALREADY_LINKED" : "ALREADY_PENDING");
+                return Optional.empty();
+            }
+            connections = threaded;
+            return connections.matches().contains(target.eventId()) ? Optional.of(action) : Optional.empty();
+        }
+
+        private void resolveReweave(Coordinate round, BufferedAction action) {
+            var target = new Target(action.targetEventId(), action.targetOutcomeId());
+            if (!liveDestination(target)) {
+                rejectSpecial(round, action, "INVALID_COORDINATE");
+                return;
+            }
+            var moved = connections.move(action.playerId(), target);
+            if (moved.equals(connections)) {
+                rejectSpecial(
+                        round, action, connections.pending() == null ? "NO_PENDING_LINK" : "TARGET_ALREADY_LINKED");
+                return;
+            }
+            connections = moved;
         }
 
         private boolean liveDestination(Target target) {
             return !target.equals(connections.pending())
                     && find(target.eventId())
-                            .filter(e -> !e.stalled() && e.isEligible(target.outcomeId()))
+                            .filter(event -> !event.stalled() && event.isEligible(target.outcomeId()))
                             .isPresent();
-        }
-
-        private static String rejectionReason(boolean thread, boolean live, WeaverConnections before) {
-            if (!live) {
-                return "INVALID_COORDINATE";
-            }
-            if (thread) {
-                return before.pending() != null ? "ALREADY_PENDING" : "EVENT_ALREADY_LINKED";
-            }
-            return before.pending() == null ? "NO_PENDING_LINK" : "TARGET_ALREADY_LINKED";
         }
 
         private final List<BufferedAction> removals = new ArrayList<>();

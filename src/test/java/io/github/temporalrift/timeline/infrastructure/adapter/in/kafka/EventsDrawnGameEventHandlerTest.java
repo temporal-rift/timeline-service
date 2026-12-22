@@ -149,17 +149,13 @@ class EventsDrawnGameEventHandlerTest {
         given(processedEvents.claim(any(), eq(CONSUMER))).willReturn(true);
         given(eraIndex.objectiveEras(game)).willReturn(5);
         given(eraIndex.connections(game, 1))
-                .willReturn(Optional.of(new WeaverConnections(
+                .willReturn(Optional.of(WeaverConnections.atOpening(
                         WeaverConnections.Lineage.EMPTY,
                         Map.of(
                                 id,
                                 new WeaverConnections.Print(
                                         Theme.SURVIVAL, List.of(Theme.INFRASTRUCTURE, Theme.POLITICS))),
-                        List.of(),
-                        null,
-                        false,
-                        false,
-                        null)));
+                        List.of())));
         given(eraIndex.settlement(game, 1))
                 .willReturn(Optional.of(new EraResolutionCompleted(
                         game,
