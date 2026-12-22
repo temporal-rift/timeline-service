@@ -675,28 +675,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private void applyForesightWriting(
             UUID gameId, int eraNumber, int roundNumber, BufferedAction a, ReplayEvents events) {
         if (events.mode == ReplayMode.OBJECTIVE) {
-            if (roundNumber >= FINAL_ROUND) {
-                return;
-            }
-            var prophet = new ProphetWriting(eraIndex, futureEvents, publisher, clock);
-            if (a.foresightMode() == ForesightMode.RESERVE) {
-                if (roundNumber == 2 && a.reservation() != null) {
-                    prophet.reserve(
-                            gameId,
-                            eraNumber,
-                            a.playerId(),
-                            a.reservation().catalogEventId(),
-                            a.reservation().catalogOutcomeIndex());
-                }
-                return;
-            }
-            if (a.foresightMode() == ForesightMode.WRITE || a.foresightMode() == ForesightMode.WRITE_AND_PREVIEW) {
-                if (a.targetEventId() != null && a.targetOutcomeId() != null) {
-                    events.find(a.targetEventId())
-                            .ifPresent(event -> prophet.write(
-                                    gameId, eraNumber, roundNumber, a.playerId(), event, a.targetOutcomeId()));
-                }
-            }
+            applyObjectiveForesight(gameId, eraNumber, roundNumber, a, events);
             return;
         }
         if (a.targetEventId() == null || a.targetOutcomeId() == null) {
@@ -715,6 +694,29 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         target.get()
                 .writeOutcome(a.targetOutcomeId(), roundNumber)
                 .ifPresent(written -> futureEvents.append(a.targetEventId(), written));
+    }
+
+    private void applyObjectiveForesight(
+            UUID gameId, int eraNumber, int roundNumber, BufferedAction action, ReplayEvents events) {
+        if (roundNumber >= FINAL_ROUND || action.foresightMode() == null) {
+            return;
+        }
+        var prophet = new ProphetWriting(eraIndex, futureEvents, publisher, clock);
+        if (action.foresightMode() == ForesightMode.RESERVE && roundNumber == 2 && action.reservation() != null) {
+            prophet.reserve(
+                    gameId,
+                    eraNumber,
+                    action.playerId(),
+                    action.reservation().catalogEventId(),
+                    action.reservation().catalogOutcomeIndex());
+        } else if ((action.foresightMode() == ForesightMode.WRITE
+                        || action.foresightMode() == ForesightMode.WRITE_AND_PREVIEW)
+                && action.targetEventId() != null
+                && action.targetOutcomeId() != null) {
+            events.find(action.targetEventId())
+                    .ifPresent(event -> prophet.write(
+                            gameId, eraNumber, roundNumber, action.playerId(), event, action.targetOutcomeId()));
+        }
     }
 
     private void armFulfillment(UUID gameId, int era, int round, BufferedAction action, ReplayEvents events) {

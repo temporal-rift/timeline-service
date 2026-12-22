@@ -204,33 +204,40 @@ class EventsDrawnGameEventHandler {
         if (!eraIndex.open(opening)) {
             throw new IllegalStateException("Concurrent era opening");
         }
-        if (era > 1) {
-            eraIndex.reservation(gameId, era - 1).ifPresent(reservation -> {
-                var match = payload.events().stream()
-                        .filter(card -> card.carryOverState() == CarryOverState.FRESH)
-                        .filter(card -> reservation.catalogEventId().equals(card.catalogEventId()))
-                        .flatMap(card -> card.outcomes().stream()
-                                .filter(outcome -> Integer.valueOf(reservation.outcomeIndex())
-                                        .equals(outcome.catalogOutcomeIndex()))
-                                .map(outcome -> new ReservationBinding(card.eventId(), outcome.outcomeId())))
-                        .findFirst();
-                var prophet = new ProphetWriting(eraIndex, futureEvents, publisher, clock);
-                if (match.isPresent()) {
-                    prophet.activate(
-                            gameId,
-                            era,
-                            reservation,
-                            match.get().eventId(),
-                            match.get().outcomeId());
-                } else {
-                    prophet.activate(gameId, era, reservation, null, null);
-                }
-            });
-        }
+        activateReservation(payload);
         new ConnectionSettlement(eraIndex, publisher, clock)
                 .save(gameId, era, null, WeaverConnections.open(prior, opening, cards));
         publisher.publish(TimelineEventEnvelope.create(
                 gameId, "Era", gameId, TimelineEventEnvelope.SCHEMA_VERSION_V1, opening, clock));
+    }
+
+    private void activateReservation(EventsDrawnPayload payload) {
+        var gameId = payload.gameId();
+        int era = payload.eraNumber();
+        if (era == 1) {
+            return;
+        }
+        eraIndex.reservation(gameId, era - 1).ifPresent(reservation -> {
+            var match = payload.events().stream()
+                    .filter(card -> card.carryOverState() == CarryOverState.FRESH)
+                    .filter(card -> reservation.catalogEventId().equals(card.catalogEventId()))
+                    .flatMap(card -> card.outcomes().stream()
+                            .filter(outcome ->
+                                    Integer.valueOf(reservation.outcomeIndex()).equals(outcome.catalogOutcomeIndex()))
+                            .map(outcome -> new ReservationBinding(card.eventId(), outcome.outcomeId())))
+                    .findFirst();
+            var prophet = new ProphetWriting(eraIndex, futureEvents, publisher, clock);
+            if (match.isPresent()) {
+                prophet.activate(
+                        gameId,
+                        era,
+                        reservation,
+                        match.get().eventId(),
+                        match.get().outcomeId());
+            } else {
+                prophet.activate(gameId, era, reservation, null, null);
+            }
+        });
     }
 
     private record ReservationBinding(UUID eventId, UUID outcomeId) {}
