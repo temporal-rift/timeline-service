@@ -11,6 +11,8 @@ interface ClosedGameJpaRepository extends Repository<ClosedGameEntity, UUID> {
     boolean existsById(UUID gameId);
 
     @Transactional
+    @Modifying
+    @Query("delete from ClosedGameEntity game where game.caseKey = :caseKey")
     void deleteByCaseKey(UUID caseKey);
 
     @Modifying

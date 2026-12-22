@@ -110,6 +110,10 @@ public interface SimulationRepositoriesContract extends TransactionalContract {
         executions().insertIfAbsent(first);
         executions().bindGame(first.context().caseKey(), firstGame);
         executions().close(first.context().caseKey());
+        var anotherGame = UUID.randomUUID();
+        executions().insertIfAbsent(first);
+        executions().bindGame(first.context().caseKey(), anotherGame);
+        executions().close(first.context().caseKey());
         var base = ExecutionContextTestData.context("43");
         var second = Execution.configure(new ExecutionContext(
                 UUID.randomUUID(),
@@ -125,9 +129,12 @@ public interface SimulationRepositoriesContract extends TransactionalContract {
         executions().bindGame(second.context().caseKey(), secondGame);
         executions().close(second.context().caseKey());
 
+        assertThat(executions().isClosedGame(firstGame)).isTrue();
+        assertThat(executions().isClosedGame(anotherGame)).isTrue();
         executions().forgetClosedGames(first.context().caseKey());
 
         assertThat(executions().isClosedGame(firstGame)).isFalse();
+        assertThat(executions().isClosedGame(anotherGame)).isFalse();
         assertThat(executions().isClosedGame(secondGame)).isTrue();
     }
 

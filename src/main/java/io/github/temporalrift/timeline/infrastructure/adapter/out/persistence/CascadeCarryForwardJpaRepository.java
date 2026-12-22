@@ -5,6 +5,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
 
 interface CascadeCarryForwardJpaRepository extends JpaRepository<CascadeCarryForwardEntity, UUID> {
 
@@ -13,5 +15,7 @@ interface CascadeCarryForwardJpaRepository extends JpaRepository<CascadeCarryFor
     Optional<CascadeCarryForwardEntity> findByGameIdAndEraNumberAndEventIdAndOutcomeId(
             UUID gameId, int eraNumber, UUID eventId, UUID outcomeId);
 
+    @Modifying
+    @Query("delete from CascadeCarryForwardEntity carry where carry.gameId = :gameId")
     void deleteByGameId(UUID gameId);
 }
