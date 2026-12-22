@@ -11,7 +11,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ContextConfiguration;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -43,7 +42,10 @@ class JpaFutureEventEraIndexAdapterTest {
     FutureEventEraIndexPort eraIndex;
 
     @Autowired
-    JdbcClient jdbc;
+    ObjectiveEraJpaRepository objectives;
+
+    @Autowired
+    JsonMapper mapper;
 
     @Test
     void consumedTapestrySurvivesReload() {
@@ -70,20 +72,19 @@ class JpaFutureEventEraIndexAdapterTest {
                 .arm(player);
         eraIndex.saveConnections(game, 3, armed);
         assertThat(eraIndex.connections(game, 3)).contains(armed);
-        assertThat(storedTapestry(game)).isEqualTo("true:false");
+        assertStoredTapestry(game, 3, TapestryState.ARMED);
         var spent = armed.disarm();
         eraIndex.saveConnections(game, 3, spent);
-        assertThat(storedTapestry(game)).isEqualTo("false:true");
+        assertStoredTapestry(game, 3, TapestryState.SPENT);
         var restored = eraIndex.connections(game, 3).orElseThrow();
         assertThat(restored.tapestry()).isEqualTo(TapestryState.SPENT);
         assertThat(restored.arm(player).protects(event, outcome)).isFalse();
     }
 
-    private String storedTapestry(UUID game) {
-        return jdbc.sql("""
-                        SELECT (connections::jsonb ->> 'guarded') || ':' || (connections::jsonb ->> 'tapestrySpent')
-                        FROM objective_era WHERE game_id=?
-                        """).param(game).query(String.class).single();
+    private void assertStoredTapestry(UUID game, int eraNumber, TapestryState expected) {
+        var stored = mapper.readTree(objectives.connections(game, eraNumber).orElseThrow());
+        assertThat(stored.required("guarded").booleanValue()).isEqualTo(expected == TapestryState.ARMED);
+        assertThat(stored.required("tapestrySpent").booleanValue()).isEqualTo(expected == TapestryState.SPENT);
     }
 
     @Test
@@ -108,7 +109,7 @@ class JpaFutureEventEraIndexAdapterTest {
         var state = WeaverConnections.open(Lineage.EMPTY, reference, cards)
                 .thread(UUID.randomUUID(), new Target(event, outcome), ThreadStatus.LIVE);
         eraIndex.saveConnections(game, 1, state);
-        assertThat(storedTapestry(game)).isEqualTo("false:false");
+        assertStoredTapestry(game, 1, TapestryState.AVAILABLE);
         assertThat(eraIndex.connections(game, 1)).contains(state);
         assertThat(eraIndex.connections(game, 2)).isEmpty();
         assertThat(eraIndex.open(new EraOpeningPublished(game, 1, List.of()))).isFalse();

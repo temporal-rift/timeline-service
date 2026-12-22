@@ -14,6 +14,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import jakarta.persistence.EntityManager;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.ProducerFencedException;
@@ -24,7 +25,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.KafkaHeaders;
@@ -48,7 +48,7 @@ class OutboxOrderingTest {
     OutboxEventJpaRepository repository;
 
     @Autowired
-    JdbcClient jdbc;
+    EntityManager entityManager;
 
     @Autowired
     TransactionTemplate transactions;
@@ -82,9 +82,7 @@ class OutboxOrderingTest {
                 .build();
         when(delayed.owns(reveal, paused.token())).thenAnswer(invocation -> {
             assertThat(repository.owns(reveal, paused.token())).isTrue();
-            jdbc.sql("UPDATE outbox_delivery_claim SET expires_at=CURRENT_TIMESTAMP WHERE event_id=?")
-                    .param(reveal)
-                    .update();
+            expireClaim(reveal);
             var retry = repository.claimNext().orElseThrow();
             assertThat(replacement.send(retry, head)).isTrue();
             assertThat(repository.confirm(retry)).isTrue();
@@ -142,9 +140,10 @@ class OutboxOrderingTest {
         var bands = enqueue(game);
         var acknowledgement = enqueue(game);
         var independent = enqueue(UUID.randomUUID().toString());
-        jdbc.sql("UPDATE outbox_events SET status='SENDING' WHERE id=?")
-                .param(bands)
-                .update();
+        transactions.executeWithoutResult(status -> entityManager
+                .createNativeQuery("UPDATE outbox_events SET status='SENDING' WHERE id=:id")
+                .setParameter("id", bands)
+                .executeUpdate());
 
         transactions.executeWithoutResult(status -> {
             assertThat(repository.lockNextHead())
@@ -162,13 +161,12 @@ class OutboxOrderingTest {
         assertThat(abandoned.event().id()).isEqualTo(bands);
         assertThat(repository.claimNext()).isEmpty();
         // Another transaction can immediately lock the row while a delivery is in flight.
-        jdbc.sql("SELECT id FROM outbox_events WHERE id=? FOR UPDATE NOWAIT")
-                .param(bands)
-                .query(UUID.class)
-                .single();
-        jdbc.sql("UPDATE outbox_delivery_claim SET expires_at=CURRENT_TIMESTAMP WHERE event_id=?")
-                .param(bands)
-                .update();
+        transactions.executeWithoutResult(status -> assertThat(entityManager
+                        .createNativeQuery("SELECT id FROM outbox_events WHERE id=:id FOR UPDATE NOWAIT", UUID.class)
+                        .setParameter("id", bands)
+                        .getSingleResult())
+                .isEqualTo(bands));
+        expireClaim(bands);
         var retry = repository.claimNext().orElseThrow();
         assertThat(retry.event().id()).isEqualTo(bands);
         assertThat(repository.confirm(abandoned)).isFalse();
@@ -185,5 +183,13 @@ class OutboxOrderingTest {
                 .saveAndFlush(
                         OutboxEventEntity.pending(UUID.randomUUID(), "timeline.events", key, "{}", "{}", Instant.EPOCH))
                 .id();
+    }
+
+    private void expireClaim(UUID eventId) {
+        transactions.executeWithoutResult(status -> entityManager
+                .createNativeQuery(
+                        "UPDATE outbox_delivery_claim SET expires_at=CURRENT_TIMESTAMP WHERE event_id=:eventId")
+                .setParameter("eventId", eventId)
+                .executeUpdate());
     }
 }

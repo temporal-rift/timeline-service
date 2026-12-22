@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
+import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -15,7 +16,6 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ContextConfiguration;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -37,7 +37,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 @Import({
     TestcontainersConfiguration.class,
     JpaRoundActionBufferAdapterTest.ObjectMapperTestConfig.class,
-    JdbcRoundHandoffAdapter.class,
+    JpaRoundHandoffAdapter.class,
     JpaRoundActionBufferAdapter.class
 })
 class JpaRoundActionBufferAdapterTest {
@@ -94,17 +94,14 @@ class JpaRoundActionBufferAdapterTest {
     }
 
     @Autowired
-    JdbcClient jdbc;
+    EntityManager entityManager;
 
     @Test
     void controlledAbortRepairsReadyInputWithoutDiscardingTheClose() throws IOException {
         var key = new Coordinate(UUID.randomUUID(), 1, 2);
         var plan = new FrozenRound(List.of(scanAction(List.of(UUID.randomUUID()))), Set.of());
         handoffs.save(key, handoffs.lock(key).close().receive(plan));
-        var revision = jdbc.sql("SELECT CAST(xmin AS text) FROM round_handoff WHERE game_id=?")
-                .param(key.gameId())
-                .query(String.class)
-                .single();
+        var revision = revisionOf(key);
         assertThat(abortPlan(key, "stale")).isZero();
         assertThat(abortPlan(key, revision)).isOne();
         assertThat(handoffs.lock(key)).isEqualTo(Handoff.EMPTY.close());
@@ -119,10 +116,7 @@ class JpaRoundActionBufferAdapterTest {
         var key = new Coordinate(UUID.randomUUID(), 1, 3);
         var plan = new FrozenRound(List.of(scanAction(List.of(UUID.randomUUID()))), Set.of());
         handoffs.save(key, handoffs.lock(key).requestResolution().receive(plan));
-        var revision = jdbc.sql("SELECT CAST(xmin AS text) FROM round_handoff WHERE game_id=?")
-                .param(key.gameId())
-                .query(String.class)
-                .single();
+        var revision = revisionOf(key);
         assertThat(abortPlan(key, "stale")).isZero();
         assertThat(handoffs.lock(key).input()).isEqualTo(plan);
         assertThat(abortPlan(key, revision)).isOne();
@@ -136,14 +130,27 @@ class JpaRoundActionBufferAdapterTest {
         assertThat(handoffs.lock(key)).isEqualTo(Handoff.PROCESSED);
     }
 
+    private String revisionOf(Coordinate key) {
+        return (String) entityManager
+                .createNativeQuery("""
+            SELECT CAST(xmin AS text) FROM round_handoff
+            WHERE game_id=:gameId AND era_number=:era AND round_number=:round
+            """, String.class)
+                .setParameter("gameId", key.gameId())
+                .setParameter("era", key.eraNumber())
+                .setParameter("round", key.roundNumber())
+                .getSingleResult();
+    }
+
     private int abortPlan(Coordinate key, String revision) throws IOException {
         var sql = new ClassPathResource("operations/abort-pending-plan.sql").getContentAsString(StandardCharsets.UTF_8);
-        return jdbc.sql(sql)
-                .param("gameId", key.gameId())
-                .param("era", key.eraNumber())
-                .param("round", key.roundNumber())
-                .param("revision", revision)
-                .update();
+        return entityManager
+                .createNativeQuery(sql)
+                .setParameter("gameId", key.gameId())
+                .setParameter("era", key.eraNumber())
+                .setParameter("round", key.roundNumber())
+                .setParameter("revision", revision)
+                .executeUpdate();
     }
 
     @Autowired

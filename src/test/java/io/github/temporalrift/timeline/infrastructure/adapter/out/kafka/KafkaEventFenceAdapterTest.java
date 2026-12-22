@@ -6,8 +6,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.ArgumentMatchers.contains;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -31,8 +29,8 @@ import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.core.simple.JdbcClient;
+
+import io.github.temporalrift.timeline.infrastructure.adapter.out.persistence.EventFenceJpaRepository;
 
 class KafkaEventFenceAdapterTest {
 
@@ -40,7 +38,7 @@ class KafkaEventFenceAdapterTest {
     private static final TopicPartition RESTRICTED = new TopicPartition("game.round-resolution", 0);
     private static final TopicPartition PARTITION = new TopicPartition(TOPIC, 0);
 
-    private final JdbcClient jdbc = mock(JdbcClient.class, RETURNS_DEEP_STUBS);
+    private final EventFenceJpaRepository repository = mock(EventFenceJpaRepository.class);
     private final Admin admin = mock(Admin.class);
 
     @Test
@@ -49,7 +47,7 @@ class KafkaEventFenceAdapterTest {
         givenEndOffsets(5L);
         givenStoredFence(5L);
 
-        var fence = new KafkaEventFenceAdapter(jdbc, () -> admin);
+        var fence = new KafkaEventFenceAdapter(repository, () -> admin);
         fence.capture();
 
         assertThat(fence.isFenced(TOPIC, 0, 4L)).isTrue();
@@ -57,11 +55,7 @@ class KafkaEventFenceAdapterTest {
         verify(admin)
                 .listOffsets(argThat(request ->
                         request.size() == 2 && request.containsKey(PARTITION) && request.containsKey(RESTRICTED)));
-        verify(jdbc.sql(contains("INSERT INTO simulation_event_fence"))
-                        .param("topic", RESTRICTED.topic())
-                        .param("partition", 0)
-                        .param("nextOffset", 17L))
-                .update();
+        verify(repository).advance(RESTRICTED.topic(), 0, 17L);
         assertThat(fence.isFenced(RESTRICTED.topic(), 0, 16L)).isTrue();
         assertThat(fence.isFenced(RESTRICTED.topic(), 0, 17L)).isFalse();
     }
@@ -75,7 +69,7 @@ class KafkaEventFenceAdapterTest {
         when(described.topicNameValues()).thenReturn(Map.of(TOPIC, failing));
         when(admin.describeTopics(List.of(TOPIC, "game.round-resolution"))).thenReturn(described);
 
-        var fence = new KafkaEventFenceAdapter(jdbc, () -> admin);
+        var fence = new KafkaEventFenceAdapter(repository, () -> admin);
         fence.capture();
 
         assertThat(fence.isFenced(TOPIC, 0, 0L)).isFalse();
@@ -90,7 +84,7 @@ class KafkaEventFenceAdapterTest {
         failing.completeExceptionally(new TimeoutException("listOffsets"));
         when(admin.listOffsets(anyMap())).thenReturn(new ListOffsetsResult(Map.of(PARTITION, failing)));
 
-        var fence = new KafkaEventFenceAdapter(jdbc, () -> admin);
+        var fence = new KafkaEventFenceAdapter(repository, () -> admin);
 
         assertThatThrownBy(fence::capture)
                 .isInstanceOf(IllegalStateException.class)
@@ -102,16 +96,23 @@ class KafkaEventFenceAdapterTest {
     void isFenced_loadsFromStorage() {
         givenStoredFence(3L);
 
-        var fence = new KafkaEventFenceAdapter(jdbc, () -> admin);
+        var fence = new KafkaEventFenceAdapter(repository, () -> admin);
 
         assertThat(fence.isFenced(TOPIC, 0, 2L)).isTrue();
         assertThat(fence.isFenced(TOPIC, 0, 3L)).isFalse();
     }
 
-    @SuppressWarnings({"unchecked", "rawtypes"})
     private void givenStoredFence(long nextOffset) {
-        when(jdbc.sql(contains("SELECT topic")).query(any(RowMapper.class)).list())
-                .thenReturn((List) List.of(Map.entry(PARTITION, nextOffset), Map.entry(RESTRICTED, 17L)));
+        var stored = List.of(offset(PARTITION, nextOffset), offset(RESTRICTED, 17L));
+        when(repository.offsets()).thenReturn(stored);
+    }
+
+    private static EventFenceJpaRepository.Offset offset(TopicPartition partition, long nextOffset) {
+        var offset = mock(EventFenceJpaRepository.Offset.class);
+        when(offset.getTopic()).thenReturn(partition.topic());
+        when(offset.getPartitionNumber()).thenReturn(partition.partition());
+        when(offset.getNextOffset()).thenReturn(nextOffset);
+        return offset;
     }
 
     private void givenEndOffsets(long endOffset) {

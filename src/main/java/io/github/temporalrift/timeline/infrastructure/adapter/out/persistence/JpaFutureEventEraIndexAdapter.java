@@ -6,7 +6,6 @@ import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.context.annotation.Profile;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.ObjectMapper;
 
@@ -55,36 +54,27 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
     }
 
     private final FutureEventEraIndexJpaRepository repository;
+    private final ObjectiveEraJpaRepository objectives;
+    private final ObjectMapper mapper;
 
-    JpaFutureEventEraIndexAdapter(FutureEventEraIndexJpaRepository repository, JdbcClient jdbc, ObjectMapper mapper) {
-        this.jdbc = jdbc;
+    JpaFutureEventEraIndexAdapter(
+            FutureEventEraIndexJpaRepository repository, ObjectiveEraJpaRepository objectives, ObjectMapper mapper) {
+        this.objectives = objectives;
         this.mapper = mapper;
         this.repository = repository;
     }
 
-    private final JdbcClient jdbc;
-    private final ObjectMapper mapper;
-
     @Override
     public Optional<WeaverConnections> connections(UUID gameId, int eraNumber) {
-        return jdbc.sql("""
-                        SELECT connections FROM objective_era
-                        WHERE game_id=? AND era_number=? AND connections IS NOT NULL
-                        """)
-                .params(gameId, eraNumber)
-                .query(String.class)
-                .optional()
+        return objectives
+                .connections(gameId, eraNumber)
                 .map(json -> mapper.readValue(json, StoredConnections.class).restore());
     }
 
     @Override
     public void saveConnections(UUID gameId, int eraNumber, WeaverConnections state) {
-        int count = jdbc.sql("""
-                        UPDATE objective_era SET connections=?
-                        WHERE game_id=? AND era_number=? AND settlement IS NULL
-                        """)
-                .params(mapper.writeValueAsString(StoredConnections.from(state)), gameId, eraNumber)
-                .update();
+        int count =
+                objectives.saveConnections(gameId, eraNumber, mapper.writeValueAsString(StoredConnections.from(state)));
         if (count != 1) {
             throw new IllegalStateException("Cannot update connections outside an open era");
         }
@@ -92,43 +82,27 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     @Override
     public void pinObjectiveRules(UUID gameId, int maxEras) {
-        jdbc.sql("INSERT INTO objective_game(game_id,max_eras) VALUES (?,?) ON CONFLICT DO NOTHING")
-                .params(gameId, maxEras)
-                .update();
+        objectives.pinRules(gameId, maxEras);
     }
 
     @Override
     public int objectiveEras(UUID gameId) {
-        return jdbc.sql("SELECT max_eras FROM objective_game WHERE game_id=?")
-                .param(gameId)
-                .query(Integer.class)
-                .optional()
-                .orElse(0);
+        return objectives.maxEras(gameId).orElse(0);
     }
 
     @Override
     public boolean open(EraOpeningPublished opening) {
-        return jdbc.sql("INSERT INTO objective_era(game_id,era_number,opening) VALUES (?,?,?) ON CONFLICT DO NOTHING")
-                        .params(opening.gameId(), opening.eraNumber(), mapper.writeValueAsString(opening))
-                        .update()
-                == 1;
+        return objectives.open(opening.gameId(), opening.eraNumber(), mapper.writeValueAsString(opening)) == 1;
     }
 
     @Override
     public Optional<EraOpeningPublished> opening(UUID gameId, int eraNumber) {
-        return jdbc.sql("SELECT opening FROM objective_era WHERE game_id=? AND era_number=?")
-                .params(gameId, eraNumber)
-                .query(String.class)
-                .optional()
-                .map(json -> mapper.readValue(json, EraOpeningPublished.class));
+        return objectives.opening(gameId, eraNumber).map(json -> mapper.readValue(json, EraOpeningPublished.class));
     }
 
     @Override
     public void complete(EraResolutionCompleted result) {
-        int count = jdbc.sql(
-                        "UPDATE objective_era SET settlement=? WHERE game_id=? AND era_number=? AND settlement IS NULL")
-                .params(mapper.writeValueAsString(result), result.gameId(), result.eraNumber())
-                .update();
+        int count = objectives.saveSettlement(result.gameId(), result.eraNumber(), mapper.writeValueAsString(result));
         if (count != 1) {
             throw new IllegalStateException("Expected one unsettled objective era");
         }
@@ -136,30 +110,19 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     @Override
     public Optional<EraResolutionCompleted> settlement(UUID gameId, int eraNumber) {
-        return jdbc.sql("""
-                        SELECT settlement FROM objective_era
-                        WHERE game_id=? AND era_number=? AND settlement IS NOT NULL
-                        """)
-                .params(gameId, eraNumber)
-                .query(String.class)
-                .optional()
+        return objectives
+                .settlement(gameId, eraNumber)
                 .map(json -> mapper.readValue(json, EraResolutionCompleted.class));
     }
 
     @Override
     public Optional<Writing> writing(UUID gameId, int eraNumber) {
-        return jdbc.sql("SELECT writing FROM objective_era WHERE game_id=? AND era_number=? AND writing IS NOT NULL")
-                .params(gameId, eraNumber)
-                .query(String.class)
-                .optional()
-                .map(json -> mapper.readValue(json, Writing.class));
+        return objectives.writing(gameId, eraNumber).map(json -> mapper.readValue(json, Writing.class));
     }
 
     @Override
     public void saveWriting(UUID gameId, int eraNumber, Writing writing) {
-        jdbc.sql("UPDATE objective_era SET writing=? WHERE game_id=? AND era_number=?")
-                .params(mapper.writeValueAsString(writing), gameId, eraNumber)
-                .update();
+        objectives.saveWriting(gameId, eraNumber, mapper.writeValueAsString(writing));
     }
 
     @Override
