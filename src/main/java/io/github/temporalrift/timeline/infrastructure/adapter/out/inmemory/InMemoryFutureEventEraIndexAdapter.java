@@ -2,11 +2,14 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.inmemory;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
+import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
+import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 
 @Component
@@ -17,6 +20,57 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     InMemoryFutureEventEraIndexAdapter(InMemoryDatabase database) {
         this.index = database.table(TableNames.FUTURE_EVENT_ERA_INDEX);
+        games = database.table("objective_game");
+        openings = database.table("objective_era");
+        writings = database.table("objective_writing");
+        settlements = database.table("objective_settlement");
+    }
+
+    private record Era(UUID gameId, int number) {}
+
+    private final Table<UUID, Integer> games;
+    private final Table<Era, EraOpeningPublished> openings;
+    private final Table<Era, Writing> writings;
+    private final Table<Era, EraResolutionCompleted> settlements;
+
+    @Override
+    public void pinObjectiveRules(UUID gameId, int maxEras) {
+        games.insertIfAbsent(gameId, maxEras);
+    }
+
+    @Override
+    public int objectiveEras(UUID gameId) {
+        return games.find(gameId).orElse(0);
+    }
+
+    @Override
+    public boolean open(EraOpeningPublished opening) {
+        return openings.insertIfAbsent(new Era(opening.gameId(), opening.eraNumber()), opening);
+    }
+
+    @Override
+    public Optional<EraOpeningPublished> opening(UUID gameId, int eraNumber) {
+        return openings.find(new Era(gameId, eraNumber));
+    }
+
+    @Override
+    public void complete(EraResolutionCompleted result) {
+        settlements.insert(new Era(result.gameId(), result.eraNumber()), result);
+    }
+
+    @Override
+    public Optional<EraResolutionCompleted> settlement(UUID gameId, int eraNumber) {
+        return settlements.find(new Era(gameId, eraNumber));
+    }
+
+    @Override
+    public Optional<Writing> writing(UUID gameId, int eraNumber) {
+        return writings.find(new Era(gameId, eraNumber));
+    }
+
+    @Override
+    public void saveWriting(UUID gameId, int eraNumber, Writing writing) {
+        writings.put(new Era(gameId, eraNumber), writing);
     }
 
     @Override

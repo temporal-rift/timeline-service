@@ -1,13 +1,36 @@
 package io.github.temporalrift.timeline.domain.port.out;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+
+import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
+import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 
 /**
  * Write-side lookup so a {@code ResolutionStarted} (which carries only {@code gameId}/{@code eraNumber})
  * can find which {@code FutureEvent} aggregates to resolve.
  */
 public interface FutureEventEraIndexPort {
+
+    void pinObjectiveRules(UUID gameId, int maxEras);
+
+    /** Zero for games using legacy rules. */
+    int objectiveEras(UUID gameId);
+
+    boolean open(EraOpeningPublished opening);
+
+    void complete(EraResolutionCompleted result);
+
+    Optional<EraResolutionCompleted> settlement(UUID gameId, int eraNumber);
+
+    Optional<EraOpeningPublished> opening(UUID gameId, int eraNumber);
+
+    record Writing(UUID playerId, UUID eventId, UUID outcomeId, Integer highMinimum) {}
+
+    Optional<Writing> writing(UUID gameId, int eraNumber);
+
+    void saveWriting(UUID gameId, int eraNumber, Writing writing);
 
     void add(UUID eventId, UUID gameId, int eraNumber, int revealIndex);
 

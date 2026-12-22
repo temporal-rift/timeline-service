@@ -16,4 +16,28 @@ public record AnnihilationResolved(
         UUID targetOutcomeId,
         boolean erased,
         boolean wasLeading,
-        boolean blockedByChainProtection) {}
+        boolean blockedByChainProtection,
+        Boolean wasSoleLeading) {
+    public AnnihilationResolved(
+            UUID gameId,
+            int eraNumber,
+            int roundNumber,
+            UUID annihilatingPlayerId,
+            UUID targetEventId,
+            UUID targetOutcomeId,
+            boolean erased,
+            boolean wasLeading,
+            boolean blockedByChainProtection) {
+        this(
+                gameId,
+                eraNumber,
+                roundNumber,
+                annihilatingPlayerId,
+                targetEventId,
+                targetOutcomeId,
+                erased,
+                wasLeading,
+                blockedByChainProtection,
+                null);
+    }
+}

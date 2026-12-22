@@ -879,6 +879,32 @@ public final class FutureEvent {
         return outcomeById(outcomeId).probability() == highest;
     }
 
+    public boolean isSoleLeading(UUID outcomeId) {
+        if (!isEligible(outcomeId)) {
+            return false;
+        }
+        int weight = outcomeById(outcomeId).probability();
+        return weight > 0
+                && outcomes.stream()
+                        .filter(o -> !o.annihilated() && !o.outcomeId().equals(outcomeId))
+                        .noneMatch(o -> o.probability() >= weight);
+    }
+
+    /** Consume on crossing even when fixed weights prevent the full restoration. */
+    public Optional<ProbabilityShifted> fulfill(UUID target, int minimum, int floor, int ceiling) {
+        int gain = minimum - outcomeById(target).probability();
+        if (gain <= 0 || stalled || !isEligible(target)) {
+            return Optional.empty();
+        }
+        var before = outcomes;
+        shiftSingleOrDecline(target, gain, floor, ceiling);
+        if (outcomeById(target).probability() != minimum) {
+            outcomes = before;
+            return Optional.empty();
+        }
+        return Optional.of(new ProbabilityShifted(id, outcomes()));
+    }
+
     public List<Outcome> outcomes() {
         return List.copyOf(outcomes);
     }

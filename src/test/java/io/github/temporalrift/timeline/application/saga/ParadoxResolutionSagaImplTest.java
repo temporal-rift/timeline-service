@@ -16,6 +16,7 @@ import static org.mockito.Mockito.times;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -1500,6 +1501,57 @@ class ParadoxResolutionSagaImplTest {
         then(publisher).should(times(2)).publish(captor.capture());
         var cascaded = (ParadoxCascaded) captor.getAllValues().get(0).payload();
         assertThat(cascaded.detonatedByPlayerIds()).containsExactlyInAnyOrder(firstDetonator, secondDetonator);
+    }
+
+    @Test
+    void objectivePushBreaksDeadHeatWithoutStabilize() {
+        var id = UUID.randomUUID();
+        var outcomes = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        var event = deadHeatFutureEvent(id, outcomes, 20, 40, 40, false);
+        var push = new Submission(UUID.randomUUID(), "PUSH", CardGrade.I, id, outcomes.getLast());
+        var phase = objectiveDeadHeat(id, outcomes, List.of(push));
+        given(stateManager.markSubmitted(GAME_ID, ERA_NUMBER, push)).willReturn(Optional.of(phase));
+        given(futureEvents.findById(id)).willReturn(event);
+        given(probabilityRules.pushShift(CardGrade.I)).willReturn(10);
+        given(probabilityRules.probabilityFloor()).willReturn(0);
+        given(probabilityRules.probabilityCeiling()).willReturn(90);
+        saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, push);
+        assertThat(event.resolved()).isTrue();
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,1,false", "1,1,true", "1,2,false"})
+    void objectiveTieRequiresPositiveNonLosingSupport(int support, int opposition, boolean drawn) {
+        var id = UUID.randomUUID();
+        var outcomes = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        var event = deadHeatFutureEvent(id, outcomes, 20, 40, 40, false);
+        var submissions = new ArrayList<Submission>();
+        for (int i = 0; i < support + opposition; i++) {
+            submissions.add(
+                    new Submission(UUID.randomUUID(), i < support ? "STABILIZE" : "DETONATE", CardGrade.I, id, null));
+        }
+        var phase = objectiveDeadHeat(id, outcomes, submissions);
+        given(stateManager.markSubmitted(GAME_ID, ERA_NUMBER, submissions.getLast()))
+                .willReturn(Optional.of(phase));
+        given(futureEvents.findById(id)).willReturn(event);
+        saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, submissions.getLast());
+        assertThat(event.resolved()).isEqualTo(drawn);
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
+    }
+
+    private ParadoxResolutionPhase objectiveDeadHeat(UUID id, List<UUID> outcomes, List<Submission> submissions) {
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        return ParadoxResolutionPhase.withKnownRoster(
+                UUID.randomUUID(),
+                GAME_ID,
+                ERA_NUMBER,
+                ParadoxResolutionPhaseStatus.WAITING,
+                List.of(new PendingParadox(UUID.randomUUID(), ParadoxType.DEAD_HEAT, outcomes.subList(1, 3), id, 0)),
+                List.of(),
+                List.of(),
+                submissions,
+                clock.instant());
     }
 
     @Test

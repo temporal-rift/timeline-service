@@ -16,11 +16,15 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.CarryOverState;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnPayload;
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPayload;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
+import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
+import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.futureevent.ErasureRedistribution;
 import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
@@ -78,9 +82,32 @@ class EventsDrawnGameEventHandler {
     }
 
     @Transactional(propagation = REQUIRES_NEW)
+    public void pinRules(Message<Object> message) {
+        ingestion
+                .accept(message, new GameEventIngestion.Spec("GameStarted", "futureevent.rules", 1))
+                .ifPresent(envelope -> {
+                    var game = GameEventPayloads.read(objectMapper, message.getPayload(), GameStartedPayload.class);
+                    if (!game.gameId().equals(envelope.gameId())) {
+                        throw new IllegalArgumentException("Game identity mismatch");
+                    }
+                    if (game.objectiveMarkRules() != null) {
+                        eraIndex.pinObjectiveRules(
+                                game.gameId(), game.objectiveMarkRules().maxEras());
+                    }
+                });
+    }
+
+    @Transactional(propagation = REQUIRES_NEW)
     public void handle(Message<Object> message) {
         ingestion.accept(message, SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), EventsDrawnPayload.class);
+            if (!payload.gameId().equals(envelope.gameId())) {
+                throw new IllegalArgumentException("Reveal game mismatch");
+            }
+            if (eraIndex.objectiveEras(payload.gameId()) > 0) {
+                openObjectiveEra(payload);
+                return;
+            }
             var alreadyIndexed = eraIndex.findByGameIdAndEraNumber(payload.gameId(), payload.eraNumber()).stream()
                     .map(IndexedEventId::eventId)
                     .collect(Collectors.toSet());
@@ -122,6 +149,68 @@ class EventsDrawnGameEventHandler {
             }
         }
         carriedByEvent.forEach((eventId, pendings) -> applyCarriedErasure(gameId, eraNumber, eventId, pendings));
+    }
+
+    private void openObjectiveEra(EventsDrawnPayload payload) {
+        var gameId = payload.gameId();
+        int era = payload.eraNumber();
+        if (eraIndex.opening(gameId, era).isPresent()) {
+            return;
+        }
+        if (era < 1 || era > eraIndex.objectiveEras(gameId) || payload.events().isEmpty()) {
+            throw new IllegalArgumentException("Invalid objective era");
+        }
+        var previous = era == 1
+                ? List.<TerminalResolution>of()
+                : eraIndex.settlement(gameId, era - 1)
+                        .orElseThrow(() -> new IllegalStateException("Previous era is unsettled"))
+                        .terminalResolutions();
+        var carried = new LinkedHashSet<UUID>();
+        var revealed = new LinkedHashSet<UUID>();
+        for (var event : payload.events()) {
+            var id = event.eventId();
+            if (!revealed.add(id)) {
+                throw new IllegalArgumentException("Repeated reveal");
+            }
+            if (event.carryOverState() == CarryOverState.FRESH) {
+                if (previous.stream().anyMatch(result -> result.eventId().equals(id))) {
+                    throw new IllegalArgumentException("Previous instance marked fresh");
+                }
+                var outcomes = event.outcomes().stream()
+                        .map(o -> new Outcome(o.outcomeId(), o.description(), o.initialProbability()))
+                        .toList();
+                futureEvents.append(id, new FutureEventDrafted(id, outcomes));
+            } else {
+                if (!carried.isEmpty()
+                        || previous.stream()
+                                .noneMatch(result -> result.eventId().equals(id)
+                                        && result.terminalState()
+                                                .name()
+                                                .equals(event.carryOverState().name()))) {
+                    throw new IllegalArgumentException("Invalid carry selection");
+                }
+                carried.add(id);
+                var existing = futureEvents.findById(id);
+                if (existing.resolved()) {
+                    throw new IllegalArgumentException("Resolved event cannot carry");
+                }
+                futureEvents.append(id, existing.clearEraState());
+            }
+            eraIndex.add(id, gameId, era, revealed.size() - 1);
+        }
+        applyPendingCascades(gameId, era, carried);
+        var opening = new EraOpeningPublished(
+                gameId,
+                era,
+                revealed.stream()
+                        .map(futureEvents::findById)
+                        .map(EraOpeningPublished.Event::snapshot)
+                        .toList());
+        if (!eraIndex.open(opening)) {
+            throw new IllegalStateException("Concurrent era opening");
+        }
+        publisher.publish(TimelineEventEnvelope.create(
+                gameId, "Era", gameId, TimelineEventEnvelope.SCHEMA_VERSION_V1, opening, clock));
     }
 
     private void applyCarriedErasure(UUID gameId, int eraNumber, UUID eventId, List<CascadeCarryForward> pendings) {

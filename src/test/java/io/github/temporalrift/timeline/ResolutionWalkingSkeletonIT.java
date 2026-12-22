@@ -504,6 +504,86 @@ class ResolutionWalkingSkeletonIT {
     }
 
     @Test
+    void objectiveOpeningPrecedesFrozenSettlementAndSurvivesFreshEnvelopeReplay() {
+        var game = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var z = UUID.randomUUID();
+        publish(
+                game,
+                "GameStarted",
+                Map.of(
+                        "gameId",
+                        game,
+                        "lobbyId",
+                        UUID.randomUUID(),
+                        "players",
+                        List.of(Map.of("playerId", player, "playerName", "actor")),
+                        "totalFactions",
+                        1,
+                        "deckSize",
+                        30,
+                        "objectiveMarkRules",
+                        Map.of("maxEras", 5, "maxMarksPerEra", 1)));
+        publish(game, "RoundActionModeSelected", Map.of("gameId", game, "actionMode", "TWO_SLOT"));
+        publishEraStarted(game, 1);
+        publishEventsDrawnThreeOutcomes(game, 1, event, x, 50, y, 30, z, 20);
+        publishEventsDrawnThreeOutcomes(game, 1, event, x, 20, y, 50, z, 30);
+        for (int round = 1; round <= 3; round++) {
+            var plan = round == 2
+                    ? Map.of(
+                            "playerId",
+                            player,
+                            "special",
+                            Map.of("specialAction", "ANNIHILATE", "targetEventId", event, "targetOutcomeId", x))
+                    : Map.of("playerId", player);
+            var input = Map.of(
+                    "gameId",
+                    game,
+                    "eraNumber",
+                    1,
+                    "roundNumber",
+                    round,
+                    "actionMode",
+                    "TWO_SLOT",
+                    "plans",
+                    List.of(plan),
+                    "cancelledSlots",
+                    List.of());
+            publish(game, "RoundResolutionRequested", input);
+            publishActionRoundClosed(game, 1, round);
+            publish(game, "RoundResolutionRequested", input);
+        }
+        publishResolutionStarted(game, 1, UUID.randomUUID());
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(eventTypesOf(messagesFor(game)))
+                        .containsSubsequence(
+                                "EraOpeningPublished",
+                                "RoundResolutionSettled",
+                                "AnnihilationResolved",
+                                "RoundResolutionSettled",
+                                "RoundResolutionSettled",
+                                OUTCOME_APPLIED,
+                                ERA_RESOLUTION_COMPLETED)
+                        .containsOnlyOnce(
+                                "EraOpeningPublished",
+                                "AnnihilationResolved",
+                                OUTCOME_APPLIED,
+                                ERA_RESOLUTION_COMPLETED));
+        var messages = messagesFor(game);
+        assertThat(messages.get(indexOfEventType(messages, "AnnihilationResolved"))
+                        .payload())
+                .containsEntry("wasSoleLeading", true);
+        assertThat(probabilityOf(
+                        messages.get(indexOfEventType(messages, OUTCOME_APPLIED))
+                                .payload(),
+                        y))
+                .isEqualTo(60);
+    }
+
+    @Test
     void earlyResolutionWaitsForFinalRound() {
         var game = UUID.randomUUID();
         var event = UUID.randomUUID();

@@ -28,6 +28,7 @@ class TimelineGameEventsKafkaConsumer {
     @KafkaListener(topics = "game.events", groupId = "timeline-service.futureevent.game-events")
     public void handle(Message<Object> message) {
         switch (message.getHeaders().get("eventType", String.class)) {
+            case "GameStarted" -> eventsDrawn.pinRules(message);
             case "EraStarted" -> eraStarted.handle(message);
             case "EventsDrawn" -> eventsDrawn.handle(message);
             case null, default -> roundResolution.handle(message);

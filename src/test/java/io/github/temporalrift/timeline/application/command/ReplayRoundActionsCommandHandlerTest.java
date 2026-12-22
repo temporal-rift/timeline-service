@@ -25,6 +25,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -47,6 +48,8 @@ import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCas
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
+import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
+import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.OutcomeAnnihilated;
@@ -65,6 +68,7 @@ import io.github.temporalrift.timeline.domain.futureevent.SimultaneousShift;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityBandRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
@@ -153,6 +157,132 @@ class ReplayRoundActionsCommandHandlerTest {
                 publisher,
                 weaverChainSaga,
                 clock);
+    }
+
+    @Test
+    void objectiveRoundWaitsForPriorSettlementThenDrainsExactlyOnce() {
+        var one = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        var two = new Coordinate(GAME_ID, ERA_NUMBER, 2);
+        var empty = new FrozenRound(List.of(), Set.of());
+        var waiting = Handoff.EMPTY.close().receive(empty);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(GAME_ID, ERA_NUMBER, List.of())));
+        given(handoffs.lock(two)).willReturn(Handoff.EMPTY.close(), waiting, Handoff.PROCESSED);
+        given(handoffs.lock(one)).willReturn(Handoff.EMPTY.close());
+        given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 3))).willReturn(Handoff.EMPTY);
+        handler.receive(two, empty);
+        then(publisher).shouldHaveNoInteractions();
+        handler.receive(one, empty);
+        handler.receive(two, empty);
+        var order = inOrder(handoffs);
+        order.verify(handoffs).save(two, waiting);
+        order.verify(handoffs).save(one, Handoff.PROCESSED);
+        order.verify(handoffs).save(two, Handoff.PROCESSED);
+    }
+
+    @Test
+    void objectiveCloseWithoutOpeningCannotReplayAsLegacy() {
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        var one = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        given(handoffs.lock(one)).willReturn(Handoff.EMPTY.receive(new FrozenRound(List.of(), Set.of())));
+        assertThatThrownBy(() -> handler.replay(GAME_ID, ERA_NUMBER, 1)).isInstanceOf(IllegalStateException.class);
+        then(publisher).shouldHaveNoInteractions();
+        then(handoffs).should(never()).save(any(), any());
+    }
+
+    @Test
+    void erasingAnArmedWritingVoidsItPrivately() {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
+        event.writeOutcome(x, 1);
+        var key = objectiveSecondRound(event);
+        given(eraIndex.writing(GAME_ID, ERA_NUMBER)).willReturn(Optional.of(new Writing(actor, id, x, 61)));
+        handler.receive(key, new FrozenRound(List.of(specialAction("ANNIHILATE", id, x)), Set.of()));
+        then(eraIndex).should().saveWriting(GAME_ID, ERA_NUMBER, new Writing(actor, id, x, null));
+        var voided = new ForesightWritingStateChanged(
+                GAME_ID, ERA_NUMBER, actor, id, x, ForesightWritingStateChanged.State.VOIDED);
+        then(publisher).should().publish(argThat(message -> voided.equals(message.payload())));
+    }
+
+    @Test
+    void objectiveErasurePreservesThePendingCoordinateUntilMovement() {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var weaver = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(y, 30), outcome(UUID.randomUUID(), 20));
+        var key = objectiveSecondRound(event);
+        var move = specialActionBy(weaver, "REWEAVE", id, y);
+        handler.receive(key, new FrozenRound(List.of(move, specialAction("ANNIHILATE", id, x)), Set.of()));
+        var order = inOrder(weaverChainSaga);
+        order.verify(weaverChainSaga).playReweave(GAME_ID, ERA_NUMBER, weaver, id, y);
+        order.verify(weaverChainSaga).annihilateOutcome(GAME_ID, ERA_NUMBER, id, x);
+        assertThat(probabilityOf(event, y)).isEqualTo(60);
+        then(publisher)
+                .should()
+                .publish(argThat(envelope -> envelope.payload() instanceof AnnihilationResolved fact
+                        && fact.erased()
+                        && fact.wasLeading()
+                        && Boolean.TRUE.equals(fact.wasSoleLeading())));
+    }
+
+    @Test
+    void infeasibleObjectiveErasureNeverConsultsProtection() {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var z = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 45), outcome(z, 5));
+        event.sealOutcome(z);
+        var key = objectiveSecondRound(event);
+        handler.receive(key, new FrozenRound(List.of(specialAction("ANNIHILATE", id, x)), Set.of()));
+        assertThat(probabilityOf(event, x)).isEqualTo(50);
+        then(weaverChainSaga).shouldHaveNoInteractions();
+        then(publisher).should().publish(argThat(envelope -> envelope.payload() instanceof SpecialRejectedEvent));
+        then(handoffs).should().save(key, Handoff.PROCESSED);
+    }
+
+    @Test
+    void objectiveWritingRoutesWeightBeforeErasureEvenWithLegacyRoutingOff() {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(y, 30), outcome(UUID.randomUUID(), 20));
+        var key = objectiveSecondRound(event);
+        handler.receive(
+                key,
+                new FrozenRound(
+                        List.of(specialAction("ANNIHILATE", id, x), specialAction("FORESIGHT", id, y)), Set.of()));
+        assertThat(probabilityOf(event, y)).isEqualTo(80);
+    }
+
+    @Test
+    void objectivePlanCannotCombineHardDenialsEvenWhenOneSlotIsCancelled() {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
+        var key = objectiveSecondRound(event);
+        var erase = specialAction("ANNIHILATE", id, x);
+        var stall = cardPlayedByGraded(erase.playerId(), "STALL", CardGrade.I, id, null, null);
+        var input = new FrozenRound(List.of(stall, erase), Set.of(erase.envelopeEventId()));
+        assertThatThrownBy(() -> handler.receive(key, input)).isInstanceOf(IllegalArgumentException.class);
+        then(publisher).shouldHaveNoInteractions();
+        then(handoffs).should(never()).save(any(), any());
+    }
+
+    private Coordinate objectiveSecondRound(FutureEvent event) {
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, 2);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(
+                        GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        lenient().when(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 1))).thenReturn(Handoff.PROCESSED);
+        lenient().when(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 3))).thenReturn(Handoff.EMPTY);
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        lenient().when(futureEvents.findById(event.id())).thenReturn(event);
+        return key;
     }
 
     @Test

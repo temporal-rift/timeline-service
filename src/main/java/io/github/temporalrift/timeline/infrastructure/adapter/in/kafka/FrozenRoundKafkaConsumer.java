@@ -113,16 +113,19 @@ class FrozenRoundKafkaConsumer {
                     slotId(player, Slot.CARD)));
         }
         if (special != null) {
+            boolean writes = special.foresightMode() == null
+                    || special.foresightMode() == GeneratedChannelContract.ForesightMode.WRITE
+                    || special.foresightMode() == GeneratedChannelContract.ForesightMode.WRITE_AND_PREVIEW;
             actions.add(new BufferedAction(
                     ActionKind.SPECIAL_ACTION_PLAYED,
                     null,
                     special.specialAction().name(),
                     player,
                     null,
-                    special.targetEventId(),
+                    writes ? special.targetEventId() : null,
                     null,
                     null,
-                    special.targetOutcomeId(),
+                    writes ? special.targetOutcomeId() : null,
                     special.targetPlayerId(),
                     null,
                     null,
