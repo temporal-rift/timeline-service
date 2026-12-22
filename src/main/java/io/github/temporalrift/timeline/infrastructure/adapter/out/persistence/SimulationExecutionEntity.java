@@ -3,6 +3,7 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 import java.time.Instant;
 import java.util.UUID;
 
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
@@ -12,16 +13,18 @@ import jakarta.persistence.Table;
 class SimulationExecutionEntity {
 
     @Id
+    @Column(name = "id")
     private Short id;
 
+    @Column(name = "case_key")
     private UUID caseKey;
-    private String seed;
-    private String entropyVersion;
-    private String manifestDigest;
-    private String rules;
-    private String rulesDigest;
-    private Instant configuredLogicalTime;
+
+    @Column(name = "logical_time")
     private Instant logicalTime;
+
+    @Column(name = "revision")
     private long revision;
+
+    @Column(name = "game_id")
     private UUID gameId;
 }
