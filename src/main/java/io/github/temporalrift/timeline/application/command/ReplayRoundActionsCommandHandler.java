@@ -356,23 +356,20 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         }
     }
 
-    private void replayActions(
-            UUID gameId, int eraNumber, int roundNumber, FrozenRound input, ReplayEvents events, ReplayMode mode) {
+    private List<BufferedAction> resolveBeforeShifts(
+            Coordinate coordinate,
+            List<BufferedAction> submitted,
+            List<BufferedAction> sorted,
+            Set<UUID> cancelled,
+            ReplayEvents events) {
+        var gameId = coordinate.gameId();
+        int eraNumber = coordinate.eraNumber();
+        int roundNumber = coordinate.roundNumber();
+        var mode = events.mode;
         if (mode == ReplayMode.OBJECTIVE) {
             events.connections = eraIndex.connections(gameId, eraNumber).orElseThrow();
         }
         var original = events.connections;
-        var submitted = input.actions().stream().sorted(SIMULTANEOUS_ORDER).toList();
-        var byEnvelopeId = submitted.stream().collect(Collectors.toMap(BufferedAction::envelopeEventId, a -> a));
-        var cancelled = input.cancelled();
-        var sorted = excludeStalledTargets(submitted, cancelled, events);
-        var eligibleActionByPlayer = indexActionsByPlayer(
-                mode == ReplayMode.SINGLE_SLOT
-                        ? sorted
-                        : sorted.stream()
-                                .filter(a -> a.kind() == ActionKind.CARD_PLAYED)
-                                .toList());
-
         if (roundNumber == 1) {
             applyTier(
                     sorted, cancelled, a -> isSpecial(a, SPECIAL_ACTION_MOMENTUM), a -> applyMomentumBonus(a, events));
@@ -417,6 +414,24 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             events.removals.forEach(
                     a -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, a.targetEventId(), a.targetOutcomeId()));
         }
+        return acceptedThreads;
+    }
+
+    private void replayActions(
+            UUID gameId, int eraNumber, int roundNumber, FrozenRound input, ReplayEvents events, ReplayMode mode) {
+        var submitted = input.actions().stream().sorted(SIMULTANEOUS_ORDER).toList();
+        var byEnvelopeId = submitted.stream().collect(Collectors.toMap(BufferedAction::envelopeEventId, a -> a));
+        var cancelled = input.cancelled();
+        var sorted = excludeStalledTargets(submitted, cancelled, events);
+        var eligibleActionByPlayer = indexActionsByPlayer(
+                mode == ReplayMode.SINGLE_SLOT
+                        ? sorted
+                        : sorted.stream()
+                                .filter(a -> a.kind() == ActionKind.CARD_PLAYED)
+                                .toList());
+
+        var acceptedThreads = resolveBeforeShifts(
+                new Coordinate(gameId, eraNumber, roundNumber), submitted, sorted, cancelled, events);
 
         var corruptTargets = resolveCorruptTargets(sorted, cancelled);
         var amplifyMultipliers = resolveAmplifyMultipliers(sorted, eligibleActionByPlayer, cancelled);
