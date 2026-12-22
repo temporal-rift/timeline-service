@@ -14,39 +14,45 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 class JpaRoundHandoffAdapter implements RoundHandoffPort {
     private final RoundHandoffJpaRepository handoffs;
     private final ObjectMapper mapper;
+    private final RoundGameJpaRepository games;
 
-    JpaRoundHandoffAdapter(RoundHandoffJpaRepository handoffs, ObjectMapper mapper) {
+    JpaRoundHandoffAdapter(RoundHandoffJpaRepository handoffs, RoundGameJpaRepository games, ObjectMapper mapper) {
         this.handoffs = handoffs;
+        this.games = games;
         this.mapper = mapper;
     }
 
     @Override
     public void selectTwoSlot(UUID gameId) {
-        handoffs.selectTwoSlot(gameId);
+        games.selectTwoSlot(gameId);
     }
 
     @Override
     public boolean isTwoSlot(UUID gameId) {
-        return handoffs.isTwoSlot(gameId);
+        return games.existsByGameIdAndTwoSlotTrue(gameId);
     }
 
     @Override
     @Transactional
     public void retireThrough(UUID gameId, int eraNumber) {
-        handoffs.retireThrough(gameId, eraNumber);
+        games.retireThrough(gameId, eraNumber);
         handoffs.deleteThrough(gameId, eraNumber);
     }
 
     @Override
+    @Transactional
     public Handoff lock(Coordinate coordinate) {
         // A restricted request can precede the public mode selection. Serialize cleanup with both.
-        handoffs.ensureGame(coordinate.gameId());
-        int retired = handoffs.lockGame(coordinate.gameId());
+        games.ensureGame(coordinate.gameId());
+        int retired =
+                games.findLockedByGameId(coordinate.gameId()).orElseThrow().retiredThrough();
         if (coordinate.eraNumber() <= retired) {
             return Handoff.RETIRED;
         }
         handoffs.ensureHandoff(coordinate.gameId(), coordinate.eraNumber(), coordinate.roundNumber());
-        return handoffs.lockState(coordinate.gameId(), coordinate.eraNumber(), coordinate.roundNumber())
+        return handoffs.findByGameIdAndEraNumberAndRoundNumber(
+                        coordinate.gameId(), coordinate.eraNumber(), coordinate.roundNumber())
+                .map(RoundHandoffJpaRepository.StoredState::state)
                 .map(json -> mapper.readValue(json, Handoff.class))
                 .orElse(Handoff.EMPTY);
     }

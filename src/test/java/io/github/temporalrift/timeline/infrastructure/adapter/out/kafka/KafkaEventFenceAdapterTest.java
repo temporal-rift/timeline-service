@@ -104,7 +104,7 @@ class KafkaEventFenceAdapterTest {
 
     private void givenStoredFence(long nextOffset) {
         var stored = List.of(offset(PARTITION, nextOffset), offset(RESTRICTED, 17L));
-        when(repository.offsets()).thenReturn(stored);
+        when(repository.findAllProjectedBy()).thenReturn(stored);
     }
 
     private static EventFenceJpaRepository.Offset offset(TopicPartition partition, long nextOffset) {

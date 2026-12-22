@@ -14,7 +14,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
-import jakarta.persistence.EntityManager;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.ProducerFencedException;
@@ -48,7 +47,7 @@ class OutboxOrderingTest {
     OutboxEventJpaRepository repository;
 
     @Autowired
-    EntityManager entityManager;
+    OutboxFixtureRepository fixtures;
 
     @Autowired
     TransactionTemplate transactions;
@@ -82,7 +81,7 @@ class OutboxOrderingTest {
                 .build();
         when(delayed.owns(reveal, paused.token())).thenAnswer(invocation -> {
             assertThat(repository.owns(reveal, paused.token())).isTrue();
-            expireClaim(reveal);
+            fixtures.expireClaim(reveal);
             var retry = repository.claimNext().orElseThrow();
             assertThat(replacement.send(retry, head)).isTrue();
             assertThat(repository.confirm(retry)).isTrue();
@@ -140,10 +139,7 @@ class OutboxOrderingTest {
         var bands = enqueue(game);
         var acknowledgement = enqueue(game);
         var independent = enqueue(UUID.randomUUID().toString());
-        transactions.executeWithoutResult(status -> entityManager
-                .createNativeQuery("UPDATE outbox_events SET status='SENDING' WHERE id=:id")
-                .setParameter("id", bands)
-                .executeUpdate());
+        fixtures.interruptDelivery(bands);
 
         transactions.executeWithoutResult(status -> {
             assertThat(repository.lockNextHead())
@@ -161,12 +157,8 @@ class OutboxOrderingTest {
         assertThat(abandoned.event().id()).isEqualTo(bands);
         assertThat(repository.claimNext()).isEmpty();
         // Another transaction can immediately lock the row while a delivery is in flight.
-        transactions.executeWithoutResult(status -> assertThat(entityManager
-                        .createNativeQuery("SELECT id FROM outbox_events WHERE id=:id FOR UPDATE NOWAIT", UUID.class)
-                        .setParameter("id", bands)
-                        .getSingleResult())
-                .isEqualTo(bands));
-        expireClaim(bands);
+        assertThat(fixtures.lockImmediately(bands)).isEqualTo(bands);
+        fixtures.expireClaim(bands);
         var retry = repository.claimNext().orElseThrow();
         assertThat(retry.event().id()).isEqualTo(bands);
         assertThat(repository.confirm(abandoned)).isFalse();
@@ -183,13 +175,5 @@ class OutboxOrderingTest {
                 .saveAndFlush(
                         OutboxEventEntity.pending(UUID.randomUUID(), "timeline.events", key, "{}", "{}", Instant.EPOCH))
                 .id();
-    }
-
-    private void expireClaim(UUID eventId) {
-        transactions.executeWithoutResult(status -> entityManager
-                .createNativeQuery(
-                        "UPDATE outbox_delivery_claim SET expires_at=CURRENT_TIMESTAMP WHERE event_id=:eventId")
-                .setParameter("eventId", eventId)
-                .executeUpdate());
     }
 }

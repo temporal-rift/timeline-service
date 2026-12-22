@@ -1,5 +1,7 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
+import static io.github.temporalrift.timeline.infrastructure.adapter.out.persistence.SimulationExecutionJpaRepository.ACTIVE_ID;
+
 import java.util.Optional;
 import java.util.UUID;
 
@@ -22,19 +24,29 @@ import io.github.temporalrift.timeline.domain.port.out.ExecutionRepository;
 class ExecutionRepositoryAdapter implements ExecutionRepository {
 
     private final SimulationExecutionJpaRepository executions;
+    private final SimulationSeatJpaRepository seats;
+    private final ClosedGameJpaRepository closedGames;
+    private final ClosedExecutionJpaRepository closedExecutions;
 
-    ExecutionRepositoryAdapter(SimulationExecutionJpaRepository executions) {
+    ExecutionRepositoryAdapter(
+            SimulationExecutionJpaRepository executions,
+            SimulationSeatJpaRepository seats,
+            ClosedGameJpaRepository closedGames,
+            ClosedExecutionJpaRepository closedExecutions) {
         this.executions = executions;
+        this.seats = seats;
+        this.closedGames = closedGames;
+        this.closedExecutions = closedExecutions;
     }
 
     @Override
     public Optional<Execution> find() {
-        return executions.current().map(this::toExecution);
+        return executions.findSnapshotById(ACTIVE_ID).map(this::toExecution);
     }
 
     @Override
     public Optional<Execution> findWithLock() {
-        return executions.lockCurrent().map(this::toExecution);
+        return executions.findLockedSnapshotById(ACTIVE_ID).map(this::toExecution);
     }
 
     @Override
@@ -46,7 +58,7 @@ class ExecutionRepositoryAdapter implements ExecutionRepository {
         execution
                 .context()
                 .seats()
-                .forEach(seat -> executions.addSeat(
+                .forEach(seat -> seats.addSeat(
                         seat.seatIndex(), seat.playerId(), seat.faction().name()));
         return true;
     }
@@ -58,17 +70,17 @@ class ExecutionRepositoryAdapter implements ExecutionRepository {
 
     @Override
     public Optional<Bounds> findBoundsForHandling() {
-        return executions.shareBounds().map(ExecutionRepositoryAdapter::bounds);
+        return executions.findSharedBindingById(ACTIVE_ID).map(ExecutionRepositoryAdapter::bounds);
     }
 
     @Override
     public Optional<Bounds> findBoundsForBinding() {
-        return executions.lockBounds().map(ExecutionRepositoryAdapter::bounds);
+        return executions.findLockedBindingById(ACTIVE_ID).map(ExecutionRepositoryAdapter::bounds);
     }
 
     @Override
     public Optional<Bounds> findBounds() {
-        return executions.bounds().map(ExecutionRepositoryAdapter::bounds);
+        return executions.findBindingById(ACTIVE_ID).map(ExecutionRepositoryAdapter::bounds);
     }
 
     private static Bounds bounds(SimulationExecutionJpaRepository.Binding binding) {
@@ -82,32 +94,32 @@ class ExecutionRepositoryAdapter implements ExecutionRepository {
 
     @Override
     public boolean isClosedGame(UUID gameId) {
-        return executions.isClosedGame(gameId);
+        return closedGames.existsById(gameId);
     }
 
     @Override
     public void forgetClosedGames(UUID caseKey) {
-        executions.forgetClosedGames(caseKey);
+        closedGames.deleteByCaseKey(caseKey);
     }
 
     @Override
     @Transactional
     public void close(UUID caseKey) {
-        executions.rememberGame();
-        executions.clearSeats();
-        executions.clearExecution();
-        executions.rememberCase(caseKey);
+        closedGames.rememberGame();
+        seats.deleteAllInBatch();
+        executions.deleteById(ACTIVE_ID);
+        closedExecutions.rememberCase(caseKey);
     }
 
     @Override
     public Optional<UUID> lastClosedCaseKey() {
-        return executions.lastClosedCaseKey();
+        return closedExecutions.findFirstBy().map(ClosedExecutionJpaRepository.LastCase::caseKey);
     }
 
     private Execution toExecution(SimulationExecutionJpaRepository.Snapshot snapshot) {
-        var seats = executions.seats().stream()
-                .map(seat -> new SimulationSeat(
-                        seat.getSeatIndex(), seat.getPlayerId(), MemberFaction.valueOf(seat.getFaction())))
+        var players = seats.findAllByOrderBySeatIndexAsc().stream()
+                .map(seat ->
+                        new SimulationSeat(seat.seatIndex(), seat.playerId(), MemberFaction.valueOf(seat.faction())))
                 .toList();
         var context = new ExecutionContext(
                 snapshot.getCaseKey(),
@@ -117,7 +129,7 @@ class ExecutionRepositoryAdapter implements ExecutionRepository {
                 RulesJson.parse(snapshot.getRules()),
                 snapshot.getRulesDigest(),
                 snapshot.getConfiguredLogicalTime(),
-                seats);
+                players);
         return new Execution(context, snapshot.getRevision(), snapshot.getLogicalTime(), snapshot.getGameId());
     }
 }

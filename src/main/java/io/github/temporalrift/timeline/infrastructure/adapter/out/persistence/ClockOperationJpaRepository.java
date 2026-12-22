@@ -20,27 +20,16 @@ interface ClockOperationJpaRepository extends Repository<ClockOperationEntity, U
         Instant getLogicalTime();
     }
 
-    @Query("""
-            select operation.expectedRevision as expectedRevision, operation.targetTime as targetTime,
-                   operation.appliedRevision as appliedRevision, operation.logicalTime as logicalTime
-            from ClockOperationEntity operation where operation.operationId=:operationId
-            """)
-    Optional<Operation> operation(UUID operationId);
+    Optional<Operation> findByOperationId(UUID operationId);
 
     @Modifying
     @Transactional
-    @Query(value = """
-            INSERT INTO simulation_clock_operation
-                (operation_id, expected_revision, target_time, applied_revision, logical_time)
-            VALUES (:operationId, :expectedRevision, :targetTime, :appliedRevision, :logicalTime)
-            """, nativeQuery = true)
+    @Query("""
+            insert into ClockOperationEntity (operationId, expectedRevision, targetTime, appliedRevision, logicalTime)
+            values (:operationId, :expectedRevision, :targetTime, :appliedRevision, :logicalTime)
+            """)
     void recordOperation(
             UUID operationId, long expectedRevision, Instant targetTime, long appliedRevision, Instant logicalTime);
 
-    @Modifying
-    @Transactional
-    @Query("""
-            delete from ClockOperationEntity
-            """)
-    void clearOperations();
+    void deleteAllInBatch();
 }

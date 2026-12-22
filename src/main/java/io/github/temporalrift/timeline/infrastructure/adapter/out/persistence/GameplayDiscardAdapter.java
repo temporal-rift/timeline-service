@@ -1,12 +1,14 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
-import java.util.Comparator;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.stream.Collectors;
 
-import jakarta.persistence.EntityManager;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,58 +19,37 @@ import io.github.temporalrift.timeline.domain.port.out.GameplayDiscard;
 @ConditionalOnProperty(name = "game.simulation.enabled", havingValue = "true")
 class GameplayDiscardAdapter implements GameplayDiscard {
 
-    private final EntityManager entityManager;
+    private final JdbcClient jdbc;
+    private final String tableCatalog;
 
-    GameplayDiscardAdapter(EntityManager entityManager) {
-        this.entityManager = entityManager;
+    GameplayDiscardAdapter(JdbcClient jdbc) throws IOException {
+        this.jdbc = jdbc;
+        tableCatalog =
+                new ClassPathResource("operations/gameplay-tables.sql").getContentAsString(StandardCharsets.UTF_8);
     }
 
-    // Table names come from pg_tables and are quoted identifiers, never caller input.
-    @SuppressWarnings("java:S2077")
+    // Only the database supplies these schema-qualified, quoted identifiers. They cannot be bind parameters.
+    private List<String> gameplayTables() {
+        return jdbc.sql(tableCatalog).query(String.class).list();
+    }
+
     @Override
     public boolean isClean() {
         var tables = gameplayTables();
         if (tables.isEmpty()) {
             return true;
         }
-        var anyRow = tables.stream()
-                .map(table -> "SELECT 1 FROM " + quote(table))
-                .collect(Collectors.joining(" UNION ALL "));
-        return Boolean.FALSE.equals(entityManager
-                .createNativeQuery("SELECT EXISTS (" + anyRow + ")", Boolean.class)
-                .getSingleResult());
+        var rows = tables.stream().map(table -> "SELECT 1 FROM " + table).collect(Collectors.joining(" UNION ALL "));
+        return jdbc.sql("SELECT NOT EXISTS (" + rows + ")").query(Boolean.class).single();
     }
 
-    /** Every table of the schema except the control state and the migration history holds gameplay state. */
-    @SuppressWarnings("java:S2077")
     @Override
     @Transactional
     public void discardAll() {
         var tables = gameplayTables();
         if (!tables.isEmpty()) {
-            entityManager
-                    .createNativeQuery("TRUNCATE TABLE "
-                            + tables.stream()
-                                    // Match the relay's event-before-claim lock order during concurrent confirmation.
-                                    .sorted(Comparator.comparing("outbox_delivery_claim"::equals))
-                                    .map(GameplayDiscardAdapter::quote)
-                                    .collect(Collectors.joining(", "))
-                            + " RESTART IDENTITY CASCADE")
-                    .executeUpdate();
+            jdbc.sql("TRUNCATE TABLE " + String.join(", ", tables) + " RESTART IDENTITY CASCADE")
+                    .update();
         }
-    }
-
-    private static String quote(String table) {
-        return "\"" + table.replace("\"", "\"\"") + "\"";
-    }
-
-    private List<String> gameplayTables() {
-        return entityManager.createNativeQuery("""
-                        SELECT tablename FROM pg_tables
-                        WHERE schemaname = current_schema()
-                          AND tablename NOT LIKE 'simulation!_%' ESCAPE '!'
-                          AND tablename NOT LIKE 'databasechangelog%'
-                        ORDER BY tablename
-                        """, String.class).getResultList();
     }
 }

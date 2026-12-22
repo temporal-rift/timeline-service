@@ -9,15 +9,17 @@ import org.springframework.data.repository.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 interface ObjectiveEraJpaRepository extends Repository<ObjectiveEraEntity, ObjectiveEraEntity.Key> {
-    @Modifying
-    @Transactional
-    @Query(
-            value = "INSERT INTO objective_game(game_id,max_eras) VALUES (:gameId,:maxEras) ON CONFLICT DO NOTHING",
-            nativeQuery = true)
-    void pinRules(UUID gameId, int maxEras);
+    record Opening(String opening) {}
 
-    @Query(value = "SELECT max_eras FROM objective_game WHERE game_id=:gameId", nativeQuery = true)
-    Optional<Integer> maxEras(UUID gameId);
+    record Connections(String connections) {}
+
+    record Settlement(String settlement) {}
+
+    record Writing(String writing) {}
+
+    record Reservation(String reservation) {}
+
+    <T> Optional<T> findByGameIdAndEraNumber(UUID gameId, int eraNumber, Class<T> projection);
 
     @Modifying
     @Transactional
@@ -26,30 +28,6 @@ interface ObjectiveEraJpaRepository extends Repository<ObjectiveEraEntity, Objec
             VALUES (:gameId,:eraNumber,:opening) ON CONFLICT DO NOTHING
             """, nativeQuery = true)
     int open(UUID gameId, int eraNumber, String opening);
-
-    @Query("""
-            select era.opening from ObjectiveEraEntity era
-            where era.gameId = :gameId and era.eraNumber = :eraNumber
-            """)
-    Optional<String> opening(UUID gameId, int eraNumber);
-
-    @Query("""
-            select era.connections from ObjectiveEraEntity era
-            where era.gameId = :gameId and era.eraNumber = :eraNumber
-            """)
-    Optional<String> connections(UUID gameId, int eraNumber);
-
-    @Query("""
-            select era.settlement from ObjectiveEraEntity era
-            where era.gameId = :gameId and era.eraNumber = :eraNumber
-            """)
-    Optional<String> settlement(UUID gameId, int eraNumber);
-
-    @Query("""
-            select era.writing from ObjectiveEraEntity era
-            where era.gameId = :gameId and era.eraNumber = :eraNumber
-            """)
-    Optional<String> writing(UUID gameId, int eraNumber);
 
     @Modifying
     @Transactional
@@ -74,12 +52,6 @@ interface ObjectiveEraJpaRepository extends Repository<ObjectiveEraEntity, Objec
             where era.gameId = :gameId and era.eraNumber = :eraNumber and era.settlement is null
             """)
     int saveWriting(UUID gameId, int eraNumber, String writing);
-
-    @Query("""
-            select era.reservation from ObjectiveEraEntity era
-            where era.gameId = :gameId and era.eraNumber = :eraNumber
-            """)
-    Optional<String> reservation(UUID gameId, int eraNumber);
 
     @Modifying
     @Transactional

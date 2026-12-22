@@ -26,7 +26,7 @@ class ClockOperationRepositoryAdapter implements ClockOperationRepository {
     @Override
     public Optional<ClockOperation> find(UUID operationId) {
         return operations
-                .operation(operationId)
+                .findByOperationId(operationId)
                 .map(stored -> new ClockOperation(
                         new ClockAdvance(operationId, stored.getExpectedRevision(), stored.getTargetTime()),
                         new ClockAcknowledgement(operationId, stored.getAppliedRevision(), stored.getLogicalTime())));
@@ -46,6 +46,6 @@ class ClockOperationRepositoryAdapter implements ClockOperationRepository {
 
     @Override
     public void clear() {
-        operations.clearOperations();
+        operations.deleteAllInBatch();
     }
 }

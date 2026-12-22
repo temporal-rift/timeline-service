@@ -55,11 +55,16 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     private final FutureEventEraIndexJpaRepository repository;
     private final ObjectiveEraJpaRepository objectives;
+    private final ObjectiveGameJpaRepository games;
     private final ObjectMapper mapper;
 
     JpaFutureEventEraIndexAdapter(
-            FutureEventEraIndexJpaRepository repository, ObjectiveEraJpaRepository objectives, ObjectMapper mapper) {
+            FutureEventEraIndexJpaRepository repository,
+            ObjectiveEraJpaRepository objectives,
+            ObjectiveGameJpaRepository games,
+            ObjectMapper mapper) {
         this.objectives = objectives;
+        this.games = games;
         this.mapper = mapper;
         this.repository = repository;
     }
@@ -67,7 +72,8 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
     @Override
     public Optional<WeaverConnections> connections(UUID gameId, int eraNumber) {
         return objectives
-                .connections(gameId, eraNumber)
+                .findByGameIdAndEraNumber(gameId, eraNumber, ObjectiveEraJpaRepository.Connections.class)
+                .map(ObjectiveEraJpaRepository.Connections::connections)
                 .map(json -> mapper.readValue(json, StoredConnections.class).restore());
     }
 
@@ -82,12 +88,12 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     @Override
     public void pinObjectiveRules(UUID gameId, int maxEras) {
-        objectives.pinRules(gameId, maxEras);
+        games.pinRules(gameId, maxEras);
     }
 
     @Override
     public int objectiveEras(UUID gameId) {
-        return objectives.maxEras(gameId).orElse(0);
+        return games.findById(gameId).map(ObjectiveGameEntity::maxEras).orElse(0);
     }
 
     @Override
@@ -97,7 +103,10 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     @Override
     public Optional<EraOpeningPublished> opening(UUID gameId, int eraNumber) {
-        return objectives.opening(gameId, eraNumber).map(json -> mapper.readValue(json, EraOpeningPublished.class));
+        return objectives
+                .findByGameIdAndEraNumber(gameId, eraNumber, ObjectiveEraJpaRepository.Opening.class)
+                .map(ObjectiveEraJpaRepository.Opening::opening)
+                .map(json -> mapper.readValue(json, EraOpeningPublished.class));
     }
 
     @Override
@@ -111,13 +120,17 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
     @Override
     public Optional<EraResolutionCompleted> settlement(UUID gameId, int eraNumber) {
         return objectives
-                .settlement(gameId, eraNumber)
+                .findByGameIdAndEraNumber(gameId, eraNumber, ObjectiveEraJpaRepository.Settlement.class)
+                .map(ObjectiveEraJpaRepository.Settlement::settlement)
                 .map(json -> mapper.readValue(json, EraResolutionCompleted.class));
     }
 
     @Override
     public Optional<Writing> writing(UUID gameId, int eraNumber) {
-        return objectives.writing(gameId, eraNumber).map(json -> mapper.readValue(json, Writing.class));
+        return objectives
+                .findByGameIdAndEraNumber(gameId, eraNumber, ObjectiveEraJpaRepository.Writing.class)
+                .map(ObjectiveEraJpaRepository.Writing::writing)
+                .map(json -> mapper.readValue(json, Writing.class));
     }
 
     @Override
@@ -130,7 +143,10 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     @Override
     public Optional<Reservation> reservation(UUID gameId, int eraNumber) {
-        return objectives.reservation(gameId, eraNumber).map(json -> mapper.readValue(json, Reservation.class));
+        return objectives
+                .findByGameIdAndEraNumber(gameId, eraNumber, ObjectiveEraJpaRepository.Reservation.class)
+                .map(ObjectiveEraJpaRepository.Reservation::reservation)
+                .map(json -> mapper.readValue(json, Reservation.class));
     }
 
     @Override

@@ -21,7 +21,9 @@ class EntropyDecisionRepositoryAdapter implements EntropyDecisionRepository {
 
     @Override
     public Optional<Long> find(String purpose, String coordinate, int drawIndex) {
-        return decisions.word(purpose, coordinate, drawIndex);
+        return decisions
+                .findByPurposeAndCoordinateAndDrawIndex(purpose, coordinate, drawIndex)
+                .map(EntropyDecisionJpaRepository.Decision::word);
     }
 
     @Override
@@ -31,6 +33,6 @@ class EntropyDecisionRepositoryAdapter implements EntropyDecisionRepository {
 
     @Override
     public void clear() {
-        decisions.clearDecisions();
+        decisions.deleteAllInBatch();
     }
 }

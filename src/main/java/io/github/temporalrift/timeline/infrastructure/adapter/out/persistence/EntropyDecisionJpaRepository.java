@@ -9,11 +9,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 interface EntropyDecisionJpaRepository extends Repository<EntropyDecisionEntity, EntropyDecisionEntity.Key> {
 
-    @Query("""
-            select decision.word from EntropyDecisionEntity decision
-            where decision.purpose=:purpose and decision.coordinate=:coordinate and decision.drawIndex=:drawIndex
-            """)
-    Optional<Long> word(String purpose, String coordinate, int drawIndex);
+    record Decision(long word) {}
+
+    Optional<Decision> findByPurposeAndCoordinateAndDrawIndex(String purpose, String coordinate, int drawIndex);
 
     @Modifying
     @Transactional
@@ -24,10 +22,5 @@ interface EntropyDecisionJpaRepository extends Repository<EntropyDecisionEntity,
             """, nativeQuery = true)
     void recordWord(String purpose, String coordinate, int drawIndex, long word);
 
-    @Modifying
-    @Transactional
-    @Query("""
-            delete from EntropyDecisionEntity
-            """)
-    void clearDecisions();
+    void deleteAllInBatch();
 }

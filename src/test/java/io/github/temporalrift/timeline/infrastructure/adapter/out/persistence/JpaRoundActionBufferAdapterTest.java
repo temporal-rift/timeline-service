@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -16,6 +15,7 @@ import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabas
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ContextConfiguration;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -94,7 +94,7 @@ class JpaRoundActionBufferAdapterTest {
     }
 
     @Autowired
-    EntityManager entityManager;
+    JdbcClient jdbc;
 
     @Test
     void controlledAbortRepairsReadyInputWithoutDiscardingTheClose() throws IOException {
@@ -131,26 +131,24 @@ class JpaRoundActionBufferAdapterTest {
     }
 
     private String revisionOf(Coordinate key) {
-        return (String) entityManager
-                .createNativeQuery("""
-            SELECT CAST(xmin AS text) FROM round_handoff
-            WHERE game_id=:gameId AND era_number=:era AND round_number=:round
-            """, String.class)
-                .setParameter("gameId", key.gameId())
-                .setParameter("era", key.eraNumber())
-                .setParameter("round", key.roundNumber())
-                .getSingleResult();
+        return jdbc.sql("""
+                SELECT CAST(xmin AS text) FROM round_handoff
+                WHERE game_id=? AND era_number=? AND round_number=?
+                """)
+                .params(key.gameId(), key.eraNumber(), key.roundNumber())
+                .query(String.class)
+                .single();
     }
 
     private int abortPlan(Coordinate key, String revision) throws IOException {
-        var sql = new ClassPathResource("operations/abort-pending-plan.sql").getContentAsString(StandardCharsets.UTF_8);
-        return entityManager
-                .createNativeQuery(sql)
-                .setParameter("gameId", key.gameId())
-                .setParameter("era", key.eraNumber())
-                .setParameter("round", key.roundNumber())
-                .setParameter("revision", revision)
-                .executeUpdate();
+        var script =
+                new ClassPathResource("operations/abort-pending-plan.sql").getContentAsString(StandardCharsets.UTF_8);
+        return jdbc.sql(script)
+                .param("gameId", key.gameId())
+                .param("era", key.eraNumber())
+                .param("round", key.roundNumber())
+                .param("revision", revision)
+                .update();
     }
 
     @Autowired

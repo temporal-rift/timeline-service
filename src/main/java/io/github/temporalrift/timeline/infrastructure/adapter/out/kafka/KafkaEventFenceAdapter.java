@@ -112,7 +112,7 @@ class KafkaEventFenceAdapter implements EventFence {
     private Map<TopicPartition, Long> load() {
         var loaded = new HashMap<TopicPartition, Long>();
         repository
-                .offsets()
+                .findAllProjectedBy()
                 .forEach(offset -> loaded.put(
                         new TopicPartition(offset.getTopic(), offset.getPartitionNumber()), offset.getNextOffset()));
         return Map.copyOf(loaded);

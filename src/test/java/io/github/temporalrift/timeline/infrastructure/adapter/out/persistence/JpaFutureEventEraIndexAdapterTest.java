@@ -84,7 +84,10 @@ class JpaFutureEventEraIndexAdapterTest {
     }
 
     private void assertStoredTapestry(UUID game, int eraNumber, TapestryState expected) {
-        var stored = mapper.readTree(objectives.connections(game, eraNumber).orElseThrow());
+        var stored = mapper.readTree(objectives
+                .findByGameIdAndEraNumber(game, eraNumber, ObjectiveEraJpaRepository.Connections.class)
+                .orElseThrow()
+                .connections());
         assertThat(stored.required("guarded").booleanValue()).isEqualTo(expected == TapestryState.ARMED);
         assertThat(stored.required("tapestrySpent").booleanValue()).isEqualTo(expected == TapestryState.SPENT);
     }

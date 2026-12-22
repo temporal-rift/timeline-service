@@ -26,9 +26,5 @@ public interface EventFenceJpaRepository extends Repository<EventFenceEntity, Ev
             """, nativeQuery = true)
     void advance(String topic, int partitionNumber, long nextOffset);
 
-    @Query("""
-            select fence.topic as topic, fence.partitionNumber as partitionNumber, fence.nextOffset as nextOffset
-            from EventFenceEntity fence
-            """)
-    List<Offset> offsets();
+    List<Offset> findAllProjectedBy();
 }

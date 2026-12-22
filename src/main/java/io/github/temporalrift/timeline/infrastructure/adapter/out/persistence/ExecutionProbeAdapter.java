@@ -7,6 +7,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import io.github.temporalrift.timeline.domain.port.out.ExecutionProbe;
+import io.github.temporalrift.timeline.infrastructure.adapter.out.outbox.OutboxEventJpaRepository;
 
 @Component
 @ConditionalOnProperty(name = "game.simulation.enabled", havingValue = "true")
@@ -17,25 +18,37 @@ class ExecutionProbeAdapter implements ExecutionProbe {
     private static final String GAME_ENDED_CONSUMER = "futureevent.game-ended";
 
     private final SimulationExecutionJpaRepository executions;
+    private final ProcessedEventJpaRepository processedEvents;
+    private final ParadoxResolutionPhaseJpaRepository phases;
+    private final OutboxEventJpaRepository outbox;
 
-    ExecutionProbeAdapter(SimulationExecutionJpaRepository executions) {
+    ExecutionProbeAdapter(
+            SimulationExecutionJpaRepository executions,
+            ProcessedEventJpaRepository processedEvents,
+            ParadoxResolutionPhaseJpaRepository phases,
+            OutboxEventJpaRepository outbox) {
+        this.processedEvents = processedEvents;
+        this.phases = phases;
+        this.outbox = outbox;
         this.executions = executions;
     }
 
     @Override
     public Observation observe(Instant now) {
-        var gameId = executions.gameId().orElse(null);
+        var gameId = executions
+                .findBindingById(SimulationExecutionJpaRepository.ACTIVE_ID)
+                .map(SimulationExecutionJpaRepository.Binding::getGameId)
+                .orElse(null);
         if (gameId == null) {
             return new Observation(null, false, 0, null);
         }
-        var gameEnded = executions.processed(GAME_ENDED_CONSUMER);
-        var dueTimers = executions.dueTimers(gameId, now);
-        var nextDeadline = executions.nextDeadline(gameId, now).orElse(null);
-        return new Observation(gameId, gameEnded, dueTimers, nextDeadline);
+        var gameEnded = processedEvents.existsByConsumer(GAME_ENDED_CONSUMER);
+        var timers = phases.waitingTimers(gameId, now);
+        return new Observation(gameId, gameEnded, timers.getDueCount(), timers.getNextDeadline());
     }
 
     @Override
     public int pendingPublications() {
-        return executions.pendingPublications();
+        return outbox.pendingPublications();
     }
 }
