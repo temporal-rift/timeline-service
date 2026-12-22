@@ -1,11 +1,18 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -151,6 +158,35 @@ class JpaPortContractTest
 
     @Autowired
     JdbcTemplate jdbcTemplate;
+
+    @Test
+    void gameplayCatalogExcludesControlTablesAndOrdersEventsBeforeClaims() throws IOException {
+        var catalog =
+                new ClassPathResource("operations/gameplay-tables.sql").getContentAsString(StandardCharsets.UTF_8);
+        var commands = jdbcTemplate.queryForMap(catalog);
+        assertThat(commands.values())
+                .allSatisfy(command -> assertThat(command.toString())
+                        .contains(".game_membership")
+                        .doesNotContain(".simulation_", ".databasechangelog"));
+        assertThat(commands.get("discard_sql").toString())
+                .containsSubsequence("outbox_events", "outbox_delivery_claim");
+    }
+
+    @Test
+    void gameplayCleanupHandlesQuotedTableNames() {
+        transactions().executeWithoutResult(status -> {
+            jdbcTemplate.execute("CREATE TABLE \"gameplay \"\"fixture; --\" (value int)");
+            jdbcTemplate.update("INSERT INTO \"gameplay \"\"fixture; --\" VALUES (1)");
+            jdbcTemplate.execute("CREATE TABLE simulation_fixture (value int)");
+            jdbcTemplate.update("INSERT INTO simulation_fixture VALUES (1)");
+            assertThat(gameplayDiscard.isClean()).isFalse();
+            gameplayDiscard.discardAll();
+            assertThat(gameplayDiscard.isClean()).isTrue();
+            assertThat(jdbcTemplate.queryForObject("SELECT value FROM simulation_fixture", Integer.class))
+                    .isOne();
+            status.setRollbackOnly();
+        });
+    }
 
     /** The probe and the single execution row describe the whole lane, so each test starts from an empty one. */
     @BeforeEach

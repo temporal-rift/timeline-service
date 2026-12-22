@@ -24,7 +24,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.KafkaHeaders;
@@ -48,7 +47,7 @@ class OutboxOrderingTest {
     OutboxEventJpaRepository repository;
 
     @Autowired
-    JdbcClient jdbc;
+    OutboxFixtureRepository fixtures;
 
     @Autowired
     TransactionTemplate transactions;
@@ -82,9 +81,7 @@ class OutboxOrderingTest {
                 .build();
         when(delayed.owns(reveal, paused.token())).thenAnswer(invocation -> {
             assertThat(repository.owns(reveal, paused.token())).isTrue();
-            jdbc.sql("UPDATE outbox_delivery_claim SET expires_at=CURRENT_TIMESTAMP WHERE event_id=?")
-                    .param(reveal)
-                    .update();
+            fixtures.expireClaim(reveal);
             var retry = repository.claimNext().orElseThrow();
             assertThat(replacement.send(retry, head)).isTrue();
             assertThat(repository.confirm(retry)).isTrue();
@@ -142,9 +139,7 @@ class OutboxOrderingTest {
         var bands = enqueue(game);
         var acknowledgement = enqueue(game);
         var independent = enqueue(UUID.randomUUID().toString());
-        jdbc.sql("UPDATE outbox_events SET status='SENDING' WHERE id=?")
-                .param(bands)
-                .update();
+        fixtures.interruptDelivery(bands);
 
         transactions.executeWithoutResult(status -> {
             assertThat(repository.lockNextHead())
@@ -162,13 +157,8 @@ class OutboxOrderingTest {
         assertThat(abandoned.event().id()).isEqualTo(bands);
         assertThat(repository.claimNext()).isEmpty();
         // Another transaction can immediately lock the row while a delivery is in flight.
-        jdbc.sql("SELECT id FROM outbox_events WHERE id=? FOR UPDATE NOWAIT")
-                .param(bands)
-                .query(UUID.class)
-                .single();
-        jdbc.sql("UPDATE outbox_delivery_claim SET expires_at=CURRENT_TIMESTAMP WHERE event_id=?")
-                .param(bands)
-                .update();
+        assertThat(fixtures.lockImmediately(bands)).isEqualTo(bands);
+        fixtures.expireClaim(bands);
         var retry = repository.claimNext().orElseThrow();
         assertThat(retry.event().id()).isEqualTo(bands);
         assertThat(repository.confirm(abandoned)).isFalse();

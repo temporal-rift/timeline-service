@@ -1,0 +1,64 @@
+package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
+
+import java.util.Optional;
+import java.util.UUID;
+
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+interface ObjectiveEraJpaRepository extends Repository<ObjectiveEraEntity, ObjectiveEraEntity.Key> {
+    record Opening(String opening) {}
+
+    record Connections(String connections) {}
+
+    record Settlement(String settlement) {}
+
+    record Writing(String writing) {}
+
+    record Reservation(String reservation) {}
+
+    <T> Optional<T> findByGameIdAndEraNumber(UUID gameId, int eraNumber, Class<T> projection);
+
+    @Modifying
+    @Transactional
+    @Query(value = """
+            INSERT INTO objective_era(game_id,era_number,opening)
+            VALUES (:gameId,:eraNumber,:opening) ON CONFLICT DO NOTHING
+            """, nativeQuery = true)
+    int open(UUID gameId, int eraNumber, String opening);
+
+    @Modifying
+    @Transactional
+    @Query("""
+            update ObjectiveEraEntity era set era.connections = :connections
+            where era.gameId = :gameId and era.eraNumber = :eraNumber and era.settlement is null
+            """)
+    int saveConnections(UUID gameId, int eraNumber, String connections);
+
+    @Modifying
+    @Transactional
+    @Query("""
+            update ObjectiveEraEntity era set era.settlement = :settlement
+            where era.gameId = :gameId and era.eraNumber = :eraNumber and era.settlement is null
+            """)
+    int saveSettlement(UUID gameId, int eraNumber, String settlement);
+
+    @Modifying
+    @Transactional
+    @Query("""
+            update ObjectiveEraEntity era set era.writing = :writing
+            where era.gameId = :gameId and era.eraNumber = :eraNumber and era.settlement is null
+            """)
+    int saveWriting(UUID gameId, int eraNumber, String writing);
+
+    @Modifying
+    @Transactional
+    @Query("""
+            update ObjectiveEraEntity era set era.reservation = :reservation
+            where era.gameId = :gameId and era.eraNumber = :eraNumber
+              and era.reservation is null and era.settlement is null
+            """)
+    int reserve(UUID gameId, int eraNumber, String reservation);
+}

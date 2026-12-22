@@ -5,14 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.UUID;
 
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
-import jakarta.persistence.PersistenceException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.context.ContextConfiguration;
 
 import io.github.temporalrift.timeline.TestcontainersConfiguration;
@@ -30,8 +28,8 @@ class JpaWeaverChainSagaAdapterTest {
     @Autowired
     WeaverChainSagaRepository sagas;
 
-    @PersistenceContext
-    EntityManager entityManager;
+    @Autowired
+    WeaverChainSagaJpaRepository repository;
 
     @Test
     void save_thenFindByChainId_roundTripsOrchestrationFlags() {
@@ -175,7 +173,7 @@ class JpaWeaverChainSagaAdapterTest {
         sagas.save(new WeaverChainSagaState(
                 UUID.randomUUID(), gameId, playerId, WeaverChainSagaStatus.OPEN, false, null, null, null));
 
-        assertThatThrownBy(entityManager::flush).isInstanceOf(PersistenceException.class);
+        assertThatThrownBy(repository::flush).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
@@ -187,7 +185,7 @@ class JpaWeaverChainSagaAdapterTest {
         sagas.save(new WeaverChainSagaState(
                 UUID.randomUUID(), gameId, playerId, WeaverChainSagaStatus.BROKEN, false, null, null, null));
 
-        entityManager.flush();
+        repository.flush();
 
         assertThat(sagas.findOpenByGameAndPlayer(gameId, playerId)).isPresent();
     }

@@ -37,7 +37,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 @Import({
     TestcontainersConfiguration.class,
     JpaRoundActionBufferAdapterTest.ObjectMapperTestConfig.class,
-    JdbcRoundHandoffAdapter.class,
+    JpaRoundHandoffAdapter.class,
     JpaRoundActionBufferAdapter.class
 })
 class JpaRoundActionBufferAdapterTest {
@@ -101,10 +101,7 @@ class JpaRoundActionBufferAdapterTest {
         var key = new Coordinate(UUID.randomUUID(), 1, 2);
         var plan = new FrozenRound(List.of(scanAction(List.of(UUID.randomUUID()))), Set.of());
         handoffs.save(key, handoffs.lock(key).close().receive(plan));
-        var revision = jdbc.sql("SELECT CAST(xmin AS text) FROM round_handoff WHERE game_id=?")
-                .param(key.gameId())
-                .query(String.class)
-                .single();
+        var revision = revisionOf(key);
         assertThat(abortPlan(key, "stale")).isZero();
         assertThat(abortPlan(key, revision)).isOne();
         assertThat(handoffs.lock(key)).isEqualTo(Handoff.EMPTY.close());
@@ -119,10 +116,7 @@ class JpaRoundActionBufferAdapterTest {
         var key = new Coordinate(UUID.randomUUID(), 1, 3);
         var plan = new FrozenRound(List.of(scanAction(List.of(UUID.randomUUID()))), Set.of());
         handoffs.save(key, handoffs.lock(key).requestResolution().receive(plan));
-        var revision = jdbc.sql("SELECT CAST(xmin AS text) FROM round_handoff WHERE game_id=?")
-                .param(key.gameId())
-                .query(String.class)
-                .single();
+        var revision = revisionOf(key);
         assertThat(abortPlan(key, "stale")).isZero();
         assertThat(handoffs.lock(key).input()).isEqualTo(plan);
         assertThat(abortPlan(key, revision)).isOne();
@@ -136,9 +130,20 @@ class JpaRoundActionBufferAdapterTest {
         assertThat(handoffs.lock(key)).isEqualTo(Handoff.PROCESSED);
     }
 
+    private String revisionOf(Coordinate key) {
+        return jdbc.sql("""
+                SELECT CAST(xmin AS text) FROM round_handoff
+                WHERE game_id=? AND era_number=? AND round_number=?
+                """)
+                .params(key.gameId(), key.eraNumber(), key.roundNumber())
+                .query(String.class)
+                .single();
+    }
+
     private int abortPlan(Coordinate key, String revision) throws IOException {
-        var sql = new ClassPathResource("operations/abort-pending-plan.sql").getContentAsString(StandardCharsets.UTF_8);
-        return jdbc.sql(sql)
+        var script =
+                new ClassPathResource("operations/abort-pending-plan.sql").getContentAsString(StandardCharsets.UTF_8);
+        return jdbc.sql(script)
                 .param("gameId", key.gameId())
                 .param("era", key.eraNumber())
                 .param("round", key.roundNumber())

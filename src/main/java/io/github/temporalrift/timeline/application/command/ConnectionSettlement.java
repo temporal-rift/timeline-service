@@ -29,14 +29,15 @@ public record ConnectionSettlement(FutureEventEraIndexPort index, TimelineEventP
     public EraResolutionCompleted complete(EraResolutionCompleted result, FutureEventRepository events) {
         var game = result.gameId();
         int era = result.eraNumber();
-        var state = index.connections(game, era).orElseThrow();
+        var state = index.connections(game, era)
+                .orElseThrow(() -> new IllegalStateException("Missing Weaver state at settlement"));
         var pending = state.pending();
         boolean clean = pending != null
                 && result.terminalResolutions().stream()
-                        .anyMatch(t -> t.eventId().equals(pending.eventId())
-                                && t.terminalState() == TerminalState.OUTCOME_APPLIED);
+                        .anyMatch(terminal -> terminal.eventId().equals(pending.eventId())
+                                && terminal.terminalState() == TerminalState.OUTCOME_APPLIED);
         // OutcomeApplied retains the exact eligible weights used by the draw, even across a paradox phase.
-        var settled = state.settle(era, clean ? events.findById(pending.eventId()) : null, clean);
+        var settled = clean ? state.settleDraw(era, events.findById(pending.eventId())) : state.settleWithoutDraw();
         save(game, era, state, settled.state());
         var evaluations = new ArrayList<>(settled.evaluations());
         new ProphetWriting(index, events, publisher, clock).evaluate(result).ifPresent(evaluations::add);

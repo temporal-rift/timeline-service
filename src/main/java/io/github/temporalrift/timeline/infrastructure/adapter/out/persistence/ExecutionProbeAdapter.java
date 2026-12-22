@@ -1,17 +1,13 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
-import static io.github.temporalrift.timeline.infrastructure.adapter.out.persistence.ExecutionRepositoryAdapter.utc;
-
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.util.UUID;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
 import io.github.temporalrift.timeline.domain.port.out.ExecutionProbe;
+import io.github.temporalrift.timeline.infrastructure.adapter.out.outbox.OutboxEventJpaRepository;
 
 @Component
 @ConditionalOnProperty(name = "game.simulation.enabled", havingValue = "true")
@@ -21,52 +17,38 @@ class ExecutionProbeAdapter implements ExecutionProbe {
     // The claim the lifecycle consumer records once its GameEnded cleanup has committed.
     private static final String GAME_ENDED_CONSUMER = "futureevent.game-ended";
 
-    private final JdbcClient jdbc;
+    private final SimulationExecutionJpaRepository executions;
+    private final ProcessedEventJpaRepository processedEvents;
+    private final ParadoxResolutionPhaseJpaRepository phases;
+    private final OutboxEventJpaRepository outbox;
 
-    ExecutionProbeAdapter(JdbcClient jdbc) {
-        this.jdbc = jdbc;
+    ExecutionProbeAdapter(
+            SimulationExecutionJpaRepository executions,
+            ProcessedEventJpaRepository processedEvents,
+            ParadoxResolutionPhaseJpaRepository phases,
+            OutboxEventJpaRepository outbox) {
+        this.processedEvents = processedEvents;
+        this.phases = phases;
+        this.outbox = outbox;
+        this.executions = executions;
     }
 
     @Override
     public Observation observe(Instant now) {
-        var gameId = jdbc.sql("SELECT game_id FROM simulation_execution WHERE id = 1")
-                .query(UUID.class)
-                .optional()
+        var gameId = executions
+                .findBindingById(SimulationExecutionJpaRepository.ACTIVE_ID)
+                .map(SimulationExecutionJpaRepository.Binding::getGameId)
                 .orElse(null);
         if (gameId == null) {
             return new Observation(null, false, 0, null);
         }
-        var gameEnded = jdbc.sql("SELECT count(*) FROM processed_events WHERE consumer = :consumer")
-                        .param("consumer", GAME_ENDED_CONSUMER)
-                        .query(Integer.class)
-                        .single()
-                > 0;
-        var dueTimers = jdbc.sql("""
-                        SELECT count(*) FROM paradox_resolution_phase
-                        WHERE game_id = :gameId AND status = 'WAITING' AND timer_expires_at <= :now
-                        """)
-                .param("gameId", gameId)
-                .param("now", utc(now))
-                .query(Integer.class)
-                .single();
-        var nextDeadline = jdbc.sql("""
-                        SELECT timer_expires_at FROM paradox_resolution_phase
-                        WHERE game_id = :gameId AND status = 'WAITING' AND timer_expires_at > :now
-                        ORDER BY timer_expires_at LIMIT 1
-                        """)
-                .param("gameId", gameId)
-                .param("now", utc(now))
-                .query(OffsetDateTime.class)
-                .optional()
-                .map(OffsetDateTime::toInstant)
-                .orElse(null);
-        return new Observation(gameId, gameEnded, dueTimers, nextDeadline);
+        var gameEnded = processedEvents.existsByConsumer(GAME_ENDED_CONSUMER);
+        var timers = phases.waitingTimers(gameId, now);
+        return new Observation(gameId, gameEnded, timers.getDueCount(), timers.getNextDeadline());
     }
 
     @Override
     public int pendingPublications() {
-        return jdbc.sql("SELECT count(*) FROM outbox_events WHERE status <> 'SENT'")
-                .query(Integer.class)
-                .single();
+        return outbox.pendingPublications();
     }
 }

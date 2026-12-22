@@ -3,13 +3,21 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.outbox;
 import java.util.Optional;
 import java.util.UUID;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
-interface OutboxEventJpaRepository extends JpaRepository<OutboxEventEntity, UUID> {
+public interface OutboxEventJpaRepository extends JpaRepository<OutboxEventEntity, UUID> {
+    int countByStatusNot(OutboxStatus status);
+
+    default int pendingPublications() {
+        return countByStatusNot(OutboxStatus.SENT);
+    }
+
     String TOKEN_PARAMETER = "token";
 
     @Query(value = """
@@ -56,14 +64,14 @@ interface OutboxEventJpaRepository extends JpaRepository<OutboxEventEntity, UUID
         return lockNextHead().filter(row -> acquire(row.id(), token) == 1).map(row -> new Delivery(row, token));
     }
 
-    @Query(value = "SELECT * FROM outbox_events WHERE id=:id FOR UPDATE", nativeQuery = true)
-    Optional<OutboxEventEntity> lockEvent(@Param("id") UUID id);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<OutboxEventEntity> findLockedById(UUID id);
 
     /** Lock in the same order as acquisition. A superseded worker cannot confirm a newer owner's send. */
     @Transactional
     default boolean confirm(Delivery delivery) {
         var id = delivery.event().id();
-        var row = lockEvent(id);
+        var row = findLockedById(id);
         if (row.isEmpty() || release(id, delivery.token()) == 0) {
             return false;
         }

@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import java.util.Map;
@@ -30,6 +31,8 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.W
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Print;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.TapestryState;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.ThreadStatus;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -37,8 +40,76 @@ import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Prin
 @Import({TestcontainersConfiguration.class, JpaFutureEventEraIndexAdapter.class, JsonMapper.class})
 class JpaFutureEventEraIndexAdapterTest {
 
+    // Keep this pre-refactor document independent of the current writer.
+    private static final String LEGACY_SPENT_CONNECTIONS = """
+            {
+              "lineage": {
+                "playerId": "00000000-0000-0000-0000-000000000001",
+                "history": [
+                  {"eventId":"00000000-0000-0000-0000-000000000011",
+                   "outcomeId":"00000000-0000-0000-0000-000000000021","eraNumber":1},
+                  {"eventId":"00000000-0000-0000-0000-000000000012",
+                   "outcomeId":"00000000-0000-0000-0000-000000000022","eraNumber":2}
+                ],
+                "active": [
+                  {"eventId":"00000000-0000-0000-0000-000000000011",
+                   "outcomeId":"00000000-0000-0000-0000-000000000021","eraNumber":1},
+                  {"eventId":"00000000-0000-0000-0000-000000000012",
+                   "outcomeId":"00000000-0000-0000-0000-000000000022","eraNumber":2}
+                ],
+                "successors": ["SURVIVAL","ANOMALY"]
+              },
+              "cards": {
+                "00000000-0000-0000-0000-000000000013": {"theme":"SURVIVAL","successors":["POLITICS","CONFLICT"]}
+              },
+              "matches": ["00000000-0000-0000-0000-000000000013"],
+              "pending": {"eventId":"00000000-0000-0000-0000-000000000013",
+                          "outcomeId":"00000000-0000-0000-0000-000000000023"},
+              "guarded": false,
+              "tapestrySpent": true,
+              "failure": null
+            }
+            """;
+
     @Autowired
     FutureEventEraIndexPort eraIndex;
+
+    @Autowired
+    ObjectiveEraJpaRepository objectives;
+
+    @Autowired
+    JsonMapper mapper;
+
+    @Test
+    void legacySpentTapestryCannotBeRearmed() {
+        var game = seedConnections(LEGACY_SPENT_CONNECTIONS);
+        var player = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        var restored = eraIndex.connections(game, 3).orElseThrow();
+
+        assertThat(restored.lineage().playerId()).isEqualTo(player);
+        assertThat(restored.lineage().active()).hasSize(2);
+        assertThat(restored.pending()).isNotNull();
+        assertThat(restored.tapestry()).isEqualTo(TapestryState.SPENT);
+        assertThat(restored.arm(player)).isSameAs(restored);
+    }
+
+    @Test
+    void rejectsStoredTapestryThatIsBothArmedAndSpent() {
+        var corrupt = LEGACY_SPENT_CONNECTIONS.replace("\"guarded\": false", "\"guarded\": true");
+        var game = seedConnections(corrupt);
+
+        assertThatThrownBy(() -> eraIndex.connections(game, 3))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Stored Tapestry cannot be armed and spent");
+    }
+
+    private UUID seedConnections(String json) {
+        var game = UUID.randomUUID();
+        eraIndex.pinObjectiveRules(game, 5);
+        assertThat(eraIndex.open(new EraOpeningPublished(game, 3, List.of()))).isTrue();
+        assertThat(objectives.saveConnections(game, 3, json)).isOne();
+        return game;
+    }
 
     @Test
     void consumedTapestrySurvivesReload() {
@@ -60,14 +131,27 @@ class JpaFutureEventEraIndexAdapterTest {
                 new Link(UUID.randomUUID(), UUID.randomUUID(), 1), new Link(UUID.randomUUID(), UUID.randomUUID(), 2));
         var lineage = new Lineage(player, links, links, List.of(Theme.SURVIVAL, Theme.ANOMALY));
         var cards = Map.of(event, new Print(Theme.SURVIVAL, List.of(Theme.POLITICS, Theme.CONFLICT)));
-        var spent = WeaverConnections.open(lineage, opening, cards)
-                .thread(player, new Target(event, outcome), false, true)
-                .arm(player)
-                .disarm();
+        var armed = WeaverConnections.open(lineage, opening, cards)
+                .thread(player, new Target(event, outcome), ThreadStatus.LIVE)
+                .arm(player);
+        eraIndex.saveConnections(game, 3, armed);
+        assertThat(eraIndex.connections(game, 3)).contains(armed);
+        assertStoredTapestry(game, 3, TapestryState.ARMED);
+        var spent = armed.disarm();
         eraIndex.saveConnections(game, 3, spent);
+        assertStoredTapestry(game, 3, TapestryState.SPENT);
         var restored = eraIndex.connections(game, 3).orElseThrow();
-        assertThat(restored.tapestrySpent()).isTrue();
+        assertThat(restored.tapestry()).isEqualTo(TapestryState.SPENT);
         assertThat(restored.arm(player).protects(event, outcome)).isFalse();
+    }
+
+    private void assertStoredTapestry(UUID game, int eraNumber, TapestryState expected) {
+        var stored = mapper.readTree(objectives
+                .findByGameIdAndEraNumber(game, eraNumber, ObjectiveEraJpaRepository.Connections.class)
+                .orElseThrow()
+                .connections());
+        assertThat(stored.required("guarded").booleanValue()).isEqualTo(expected == TapestryState.ARMED);
+        assertThat(stored.required("tapestrySpent").booleanValue()).isEqualTo(expected == TapestryState.SPENT);
     }
 
     @Test
@@ -96,8 +180,9 @@ class JpaFutureEventEraIndexAdapterTest {
         assertThat(eraIndex.reservation(game, 2)).isEmpty();
         var cards = Map.of(event, new Print(Theme.SURVIVAL, List.of(Theme.POLITICS, Theme.CONFLICT)));
         var state = WeaverConnections.open(Lineage.EMPTY, reference, cards)
-                .thread(UUID.randomUUID(), new Target(event, outcome), false, true);
+                .thread(UUID.randomUUID(), new Target(event, outcome), ThreadStatus.LIVE);
         eraIndex.saveConnections(game, 1, state);
+        assertStoredTapestry(game, 1, TapestryState.AVAILABLE);
         assertThat(eraIndex.connections(game, 1)).contains(state);
         assertThat(eraIndex.connections(game, 2)).isEmpty();
         assertThat(eraIndex.open(new EraOpeningPublished(game, 1, List.of()))).isFalse();
@@ -108,6 +193,22 @@ class JpaFutureEventEraIndexAdapterTest {
                 game, 1, List.of(new TerminalResolution(event, 0, TerminalState.STALLED, null)));
         eraIndex.complete(result);
         assertThat(eraIndex.settlement(game, 1)).contains(result);
+    }
+
+    @Test
+    void settledEraRejectsNewReservationsAndWritings() {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.open(new EraOpeningPublished(game, 1, List.of()));
+        eraIndex.complete(new EraResolutionCompleted(game, 1, List.of()));
+
+        assertThat(eraIndex.reserve(game, 1, new Reservation(player, UUID.randomUUID(), 0)))
+                .isFalse();
+        assertThat(eraIndex.reservation(game, 1)).isEmpty();
+        var writing = new Writing(player, UUID.randomUUID(), UUID.randomUUID(), null);
+        assertThatThrownBy(() -> eraIndex.saveWriting(game, 1, writing)).isInstanceOf(IllegalStateException.class);
+        assertThat(eraIndex.writing(game, 1)).isEmpty();
     }
 
     @Test

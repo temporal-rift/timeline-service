@@ -15,6 +15,20 @@ import org.springframework.data.repository.query.Param;
 
 interface ParadoxResolutionPhaseJpaRepository extends JpaRepository<ParadoxResolutionPhaseEntity, UUID> {
 
+    interface WaitingTimers {
+        int getDueCount();
+
+        Instant getNextDeadline();
+    }
+
+    @Query("""
+            select count(case when phase.timerExpiresAt <= :now then 1 end) as dueCount,
+                   min(case when phase.timerExpiresAt > :now then phase.timerExpiresAt end) as nextDeadline
+            from ParadoxResolutionPhaseEntity phase
+            where phase.gameId = :gameId and phase.status = 'WAITING'
+            """)
+    WaitingTimers waitingTimers(UUID gameId, Instant now);
+
     Optional<ParadoxResolutionPhaseEntity> findByGameIdAndEraNumber(UUID gameId, int eraNumber);
 
     /**
