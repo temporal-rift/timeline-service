@@ -38,6 +38,7 @@ import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
 import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
+import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.futureevent.ErasureRedistribution;
@@ -378,7 +379,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         // A same-round Tapestry must already be armed when Annihilate reaches the pending outcome.
         applyTier(sorted, cancelled, a -> isSpecial(a, SPECIAL_ACTION_TAPESTRY), a -> {
             if (mode == ReplayMode.OBJECTIVE) {
-                events.connections = events.connections.arm(a.playerId());
+                events.armTapestry(coordinate, a);
             } else {
                 weaverChainSaga.playTapestry(gameId, eraNumber, a.playerId());
             }
@@ -400,7 +401,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         applyCascadeTier(gameId, eraNumber, sorted, cancelled, events);
         List<BufferedAction> acceptedThreads;
         if (mode == ReplayMode.OBJECTIVE) {
-            acceptedThreads = events.moveConnections(submitted, cancelled);
+            acceptedThreads = events.moveConnections(coordinate, submitted, cancelled);
             new ConnectionSettlement(eraIndex, publisher, clock).save(gameId, eraNumber, original, events.connections);
         } else {
             // Judged after ANNIHILATE: both need a live target, and a Reweave escapes a same-round Annihilate.
@@ -1400,7 +1401,40 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         private final ReplayMode mode;
         private WeaverConnections connections;
 
-        private List<BufferedAction> moveConnections(List<BufferedAction> submitted, Set<UUID> cancelled) {
+        private void armTapestry(Coordinate round, BufferedAction action) {
+            connections = connections.arm(action.playerId());
+            if (!connections.guarded()) {
+                rejectConnection(round, action, connections.pending() == null ? "NO_PENDING_LINK" : "CHAIN_TOO_SHORT");
+            }
+        }
+
+        private void rejectConnection(Coordinate round, BufferedAction action, String reason) {
+            var game = round.gameId();
+            int era = round.eraNumber();
+            Object fact = isSpecial(action, SPECIAL_ACTION_THREAD)
+                    ? new ThreadRejectedEvent(
+                            game,
+                            era,
+                            null,
+                            action.playerId(),
+                            action.targetEventId(),
+                            action.targetOutcomeId(),
+                            reason)
+                    : new SpecialRejectedEvent(
+                            game,
+                            era,
+                            action.playerId(),
+                            action.specialAction(),
+                            null,
+                            action.targetEventId(),
+                            action.targetOutcomeId(),
+                            reason);
+            publisher.publish(TimelineEventEnvelope.create(
+                    game, ERA_AGGREGATE_TYPE, game, TimelineEventEnvelope.SCHEMA_VERSION_V1, fact, clock));
+        }
+
+        private List<BufferedAction> moveConnections(
+                Coordinate round, List<BufferedAction> submitted, Set<UUID> cancelled) {
             var shifts = new ArrayList<BufferedAction>();
             for (var action : submitted) {
                 boolean thread = isSpecial(action, SPECIAL_ACTION_THREAD);
@@ -1409,20 +1443,17 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 }
                 var target = new Target(action.targetEventId(), action.targetOutcomeId());
                 boolean blocked = cancelled.contains(action.envelopeEventId());
-                boolean live = !blocked
-                        && find(target.eventId())
-                                .filter(e -> !e.stalled() && e.isEligible(target.outcomeId()))
-                                .isPresent();
+                boolean live = !blocked && liveDestination(target);
+                var before = connections;
                 if (thread) {
-                    var before = connections.pending();
                     connections = connections.thread(action.playerId(), target, blocked, live);
-                    if (before == null
-                            && connections.pending() != null
-                            && connections.matches().contains(target.eventId())) {
-                        shifts.add(action);
-                    }
                 } else if (live) {
                     connections = connections.move(action.playerId(), target);
+                }
+                if (!blocked && (!live || before.equals(connections))) {
+                    rejectConnection(round, action, rejectionReason(thread, live, before));
+                } else if (thread && live && connections.matches().contains(target.eventId())) {
+                    shifts.add(action);
                 }
             }
             // Keep the old coordinate addressable until every movement has been judged.
@@ -1430,6 +1461,23 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 connections = connections.invalidate(new Target(erased.targetEventId(), erased.targetOutcomeId()));
             }
             return shifts;
+        }
+
+        private boolean liveDestination(Target target) {
+            return !target.equals(connections.pending())
+                    && find(target.eventId())
+                            .filter(e -> !e.stalled() && e.isEligible(target.outcomeId()))
+                            .isPresent();
+        }
+
+        private static String rejectionReason(boolean thread, boolean live, WeaverConnections before) {
+            if (!live) {
+                return "INVALID_COORDINATE";
+            }
+            if (thread) {
+                return before.pending() != null ? "ALREADY_PENDING" : "EVENT_ALREADY_LINKED";
+            }
+            return before.pending() == null ? "NO_PENDING_LINK" : "TARGET_ALREADY_LINKED";
         }
 
         private final List<BufferedAction> removals = new ArrayList<>();

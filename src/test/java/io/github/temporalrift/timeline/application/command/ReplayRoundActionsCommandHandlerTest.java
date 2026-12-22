@@ -58,6 +58,7 @@ import io.github.temporalrift.timeline.domain.event.OutcomeWritten;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
+import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Link;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
@@ -364,6 +365,49 @@ class ReplayRoundActionsCommandHandlerTest {
         handler.receive(key, new FrozenRound(List.of(valid, specialAction("CASCADE", id, y)), Set.of()));
         then(cascadeCarryForward).should().arm(GAME_ID, ERA_NUMBER, valid.playerId(), id, x);
         then(cascadeCarryForward).shouldHaveNoMoreInteractions();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"THREAD,false", "REWEAVE,false", "THREAD,true", "REWEAVE,true"})
+    void privatelyRejectsErasedDestinationOnlyForUncancelledMovement(String kind, boolean cancelled) {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var key = objectiveSecondRound(drafted(id, outcome(x, 50), outcome(y, 30), outcome(UUID.randomUUID(), 20)));
+        if (kind.equals("REWEAVE")) {
+            pending(player, id, y, false);
+        }
+        var action = specialActionBy(player, kind, id, x);
+        handler.receive(
+                key,
+                new FrozenRound(
+                        List.of(action, specialAction("ANNIHILATE", id, x)),
+                        cancelled ? Set.of(action.envelopeEventId()) : Set.of()));
+        then(publisher).should(times(cancelled ? 0 : 1)).publish(argThat(message -> switch (message.payload()) {
+            case ThreadRejectedEvent fact ->
+                kind.equals("THREAD")
+                        && fact.playerId().equals(player)
+                        && fact.outcomeId().equals(x);
+            case SpecialRejectedEvent fact ->
+                kind.equals(fact.specialAction())
+                        && fact.playerId().equals(player)
+                        && fact.targetOutcomeId().equals(x);
+            default -> false;
+        }));
+    }
+
+    @Test
+    void privatelyRejectsGuardWithoutPendingLink() {
+        var id = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var key = objectiveSecondRound(drafted(id, outcome(UUID.randomUUID(), 50), outcome(UUID.randomUUID(), 50)));
+        handler.receive(key, new FrozenRound(List.of(specialActionBy(actor, "TAPESTRY", null, null)), Set.of()));
+        then(publisher)
+                .should()
+                .publish(argThat(message -> message.payload() instanceof SpecialRejectedEvent fact
+                        && fact.playerId().equals(actor)
+                        && fact.reason().equals("NO_PENDING_LINK")));
     }
 
     private void pending(UUID weaver, UUID id, UUID x, boolean guard) {
