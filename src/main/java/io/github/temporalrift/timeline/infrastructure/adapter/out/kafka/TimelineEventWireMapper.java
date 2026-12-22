@@ -40,6 +40,7 @@ import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.R
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.RoundResolutionSettledPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.SpecialRejectedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ThreadRejectedPayload;
+import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.WeaverConnectionStatePublishedPayload;
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
@@ -68,6 +69,7 @@ import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished;
 import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 
 @Mapper(componentModel = "spring")
@@ -123,6 +125,8 @@ interface TimelineEventWireMapper {
     AnnihilationResolvedPayload toWire(AnnihilationResolved event);
 
     EraOpeningPublishedPayload toWire(EraOpeningPublished event);
+
+    WeaverConnectionStatePublishedPayload toWire(WeaverConnectionStatePublished event);
 
     ForesightWritingStateChangedPayload toWire(ForesightWritingStateChanged event);
 

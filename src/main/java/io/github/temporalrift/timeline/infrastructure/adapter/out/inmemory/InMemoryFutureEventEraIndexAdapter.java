@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 @Component
 @Profile("in-memory")
@@ -23,6 +24,7 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
         games = database.table("objective_game");
         openings = database.table("objective_era");
         writings = database.table("objective_writing");
+        connections = database.table("objective_connections");
         settlements = database.table("objective_settlement");
     }
 
@@ -31,6 +33,18 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
     private final Table<UUID, Integer> games;
     private final Table<Era, EraOpeningPublished> openings;
     private final Table<Era, Writing> writings;
+    private final Table<Era, WeaverConnections> connections;
+
+    @Override
+    public Optional<WeaverConnections> connections(UUID gameId, int eraNumber) {
+        return connections.find(new Era(gameId, eraNumber));
+    }
+
+    @Override
+    public void saveConnections(UUID gameId, int eraNumber, WeaverConnections state) {
+        connections.put(new Era(gameId, eraNumber), state);
+    }
+
     private final Table<Era, EraResolutionCompleted> settlements;
 
     @Override

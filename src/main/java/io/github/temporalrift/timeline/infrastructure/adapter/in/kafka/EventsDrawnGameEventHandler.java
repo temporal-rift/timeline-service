@@ -20,12 +20,14 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Ca
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnFutureEvent;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnPayload;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPayload;
+import io.github.temporalrift.timeline.application.command.ConnectionSettlement;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
 import io.github.temporalrift.timeline.domain.futureevent.ErasureRedistribution;
 import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
@@ -36,6 +38,7 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 /**
  * Consumes {@code EventsDrawn} from {@code game.events}, drafting each event unless a {@code STALL} or paradox
@@ -184,11 +187,37 @@ class EventsDrawnGameEventHandler {
                         .map(futureEvents::findById)
                         .map(EraOpeningPublished.Event::snapshot)
                         .toList());
+        var previousState =
+                era == 1 ? null : eraIndex.connections(gameId, era - 1).orElseThrow();
+        var prior = previousState == null ? WeaverConnections.Lineage.EMPTY : previousState.lineage();
+        var cards = new LinkedHashMap<UUID, WeaverConnections.Print>();
+        for (var card : payload.events()) {
+            var print = printedThemes(card);
+            if (carried.contains(card.eventId())
+                    && (previousState == null
+                            || !print.equals(previousState.cards().get(card.eventId())))) {
+                throw new IllegalArgumentException("Carried event changed printed themes");
+            }
+            cards.put(card.eventId(), print);
+        }
         if (!eraIndex.open(opening)) {
             throw new IllegalStateException("Concurrent era opening");
         }
+        new ConnectionSettlement(eraIndex, publisher, clock)
+                .save(gameId, era, null, WeaverConnections.open(prior, opening, cards));
         publisher.publish(TimelineEventEnvelope.create(
                 gameId, "Era", gameId, TimelineEventEnvelope.SCHEMA_VERSION_V1, opening, clock));
+    }
+
+    private static WeaverConnections.Print printedThemes(EventsDrawnFutureEvent card) {
+        if (card.theme() == null || card.successorThemes() == null) {
+            throw new IllegalArgumentException("Missing objective event themes");
+        }
+        return new WeaverConnections.Print(
+                Theme.valueOf(card.theme().name()),
+                card.successorThemes().stream()
+                        .map(t -> Theme.valueOf(t.name()))
+                        .toList());
     }
 
     private void restoreOrDraft(EventsDrawnFutureEvent event, List<TerminalResolution> previous, Set<UUID> carried) {
@@ -235,7 +264,9 @@ class EventsDrawnGameEventHandler {
             return;
         }
         futureEvents.append(eventId, futureEvent.annihilateOutcomes(targets, floor, ceiling, redistribution));
-        targets.forEach(outcomeId -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, eventId, outcomeId));
+        if (eraIndex.objectiveEras(gameId) == 0) {
+            targets.forEach(outcomeId -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, eventId, outcomeId));
+        }
         for (var pending : pendings) {
             cascadeCarryForward.delete(gameId, eraNumber, eventId, pending.outcomeId());
             publisher.publish(TimelineEventEnvelope.create(

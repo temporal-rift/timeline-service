@@ -27,6 +27,7 @@ public record TimelineRulesProperties(
         int momentumBonus,
         double rallyMultiplier,
         int threadShift,
+        @DefaultValue("5") int objectiveMarkThreadShift,
         @DefaultValue("true") boolean erasedWeightToWrittenOutcome)
         implements ProbabilityRulesPort, ProbabilityBandRulesPort {
 
@@ -43,6 +44,10 @@ public record TimelineRulesProperties(
         requireBandThresholds(bandLowMax, bandMediumMax);
         requirePositive(momentumBonus, "momentum-bonus");
         requireNonNegative(threadShift, "thread-shift");
+        requirePositive(objectiveMarkThreadShift, "objective-mark-thread-shift");
+        if (objectiveMarkThreadShift * rallyMultiplier > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("Boosted objective-mark-thread-shift exceeds integer range");
+        }
         requireRallyMultiplier(rallyMultiplier);
         requireNoBoostedMagnitudeOverflow(pushShift, swingShift, amplifyMultiplier, rallyMultiplier);
     }

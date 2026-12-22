@@ -1,0 +1,44 @@
+package io.github.temporalrift.timeline.application.command;
+
+import java.time.Clock;
+import java.util.UUID;
+
+import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
+import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
+import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
+
+public record ConnectionSettlement(FutureEventEraIndexPort index, TimelineEventPublisher publisher, Clock clock) {
+
+    public void save(UUID game, int era, WeaverConnections before, WeaverConnections after) {
+        if (after.equals(before)) {
+            return;
+        }
+        index.saveConnections(game, era, after);
+        var snapshot = after.snapshot(game, era);
+        if (before == null || !snapshot.equals(before.snapshot(game, era))) {
+            snapshot.ifPresent(fact -> publisher.publish(TimelineEventEnvelope.create(
+                    game, "Era", game, TimelineEventEnvelope.SCHEMA_VERSION_V1, fact, clock)));
+        }
+    }
+
+    public EraResolutionCompleted complete(EraResolutionCompleted result, FutureEventRepository events) {
+        var game = result.gameId();
+        int era = result.eraNumber();
+        var state = index.connections(game, era).orElseThrow();
+        var pending = state.pending();
+        boolean clean = pending != null
+                && result.terminalResolutions().stream()
+                        .anyMatch(t -> t.eventId().equals(pending.eventId())
+                                && t.terminalState() == TerminalState.OUTCOME_APPLIED);
+        // OutcomeApplied retains the exact eligible weights used by the draw, even across a paradox phase.
+        var settled = state.settle(era, clean ? events.findById(pending.eventId()) : null, clean);
+        save(game, era, state, settled.state());
+        var completed = new EraResolutionCompleted(game, era, result.terminalResolutions(), settled.evaluations());
+        index.complete(completed);
+        return completed;
+    }
+}

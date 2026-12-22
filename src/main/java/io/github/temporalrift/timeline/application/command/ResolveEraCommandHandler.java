@@ -144,7 +144,9 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
             return;
         }
         if (futureEvent.stalled()) {
-            weaverChainSaga.expireWinnerlessPendingLink(gameId, eraNumber, futureEvent.id());
+            if (eraIndex.objectiveEras(gameId) == 0) {
+                weaverChainSaga.expireWinnerlessPendingLink(gameId, eraNumber, futureEvent.id());
+            }
             addStalled(gameId, eraNumber, indexedEventId, futureEvent, accumulator.terminalResolutions());
             return;
         }
@@ -153,12 +155,14 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
                 : ParadoxDetector.detect(futureEvent, activeChains, paradoxRules);
         if (detected.isEmpty()) {
             var outcomeApplied = resolveOne(futureEvent, gameId, eraNumber);
-            weaverChainSaga.resolvePendingLink(
-                    gameId,
-                    eraNumber,
-                    futureEvent.id(),
-                    outcomeApplied.winningOutcomeId(),
-                    futureEvent.annihilatedOutcomeIds());
+            if (eraIndex.objectiveEras(gameId) == 0) {
+                weaverChainSaga.resolvePendingLink(
+                        gameId,
+                        eraNumber,
+                        futureEvent.id(),
+                        outcomeApplied.winningOutcomeId(),
+                        futureEvent.annihilatedOutcomeIds());
+            }
             accumulator.resolutions().add(outcomeApplied);
             accumulator
                     .terminalResolutions()
@@ -245,7 +249,7 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
                 && !accumulator.terminalResolutions().isEmpty()) {
             var result = new EraResolutionCompleted(gameId, eraNumber, accumulator.terminalResolutions());
             if (eraIndex.objectiveEras(gameId) > 0) {
-                eraIndex.complete(result);
+                result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents);
             }
             publisher.publish(TimelineEventEnvelope.create(
                     gameId, ERA_AGGREGATE_TYPE, gameId, TimelineEventEnvelope.SCHEMA_VERSION_V1, result, clock));

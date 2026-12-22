@@ -6,6 +6,7 @@ import java.util.UUID;
 
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 /**
  * Write-side lookup so a {@code ResolutionStarted} (which carries only {@code gameId}/{@code eraNumber})
@@ -25,6 +26,10 @@ public interface FutureEventEraIndexPort {
     Optional<EraResolutionCompleted> settlement(UUID gameId, int eraNumber);
 
     Optional<EraOpeningPublished> opening(UUID gameId, int eraNumber);
+
+    Optional<WeaverConnections> connections(UUID gameId, int eraNumber);
+
+    void saveConnections(UUID gameId, int eraNumber, WeaverConnections state);
 
     record Writing(UUID playerId, UUID eventId, UUID outcomeId, Integer highMinimum) {}
 

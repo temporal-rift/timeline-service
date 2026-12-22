@@ -38,6 +38,7 @@ import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
 import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.futureevent.ErasureRedistribution;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
@@ -65,6 +66,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 /**
  * Replays one round's buffered actions in strict priority-tier order: {@code NULLIFY -> (Round 1) MOMENTUM -> SEAL ->
@@ -331,6 +333,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             if (isSpecial(action, SPECIAL_ACTION_ANNIHILATE) && (round != 2 || stalledBy.contains(action.playerId()))) {
                 throw new IllegalArgumentException("Invalid Annihilate plan");
             }
+            if (round == FINAL_ROUND
+                    && (isSpecial(action, SPECIAL_ACTION_THREAD) || isSpecial(action, SPECIAL_ACTION_REWEAVE))) {
+                throw new IllegalArgumentException("Connection movement outside early window");
+            }
             if (finalEra && isSpecial(action, SPECIAL_ACTION_CASCADE)) {
                 throw new IllegalArgumentException("Final era has no carry");
             }
@@ -352,6 +358,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     private void replayActions(
             UUID gameId, int eraNumber, int roundNumber, FrozenRound input, ReplayEvents events, ReplayMode mode) {
+        if (mode == ReplayMode.OBJECTIVE) {
+            events.connections = eraIndex.connections(gameId, eraNumber).orElseThrow();
+        }
+        var original = events.connections;
         var submitted = input.actions().stream().sorted(SIMULTANEOUS_ORDER).toList();
         var byEnvelopeId = submitted.stream().collect(Collectors.toMap(BufferedAction::envelopeEventId, a -> a));
         var cancelled = input.cancelled();
@@ -369,11 +379,13 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         }
         applyTier(sorted, cancelled, a -> isSpecial(a, "SEAL"), a -> applySeal(a, events));
         // A same-round Tapestry must already be armed when Annihilate reaches the pending outcome.
-        applyTier(
-                sorted,
-                cancelled,
-                a -> isSpecial(a, SPECIAL_ACTION_TAPESTRY),
-                a -> weaverChainSaga.playTapestry(gameId, eraNumber, a.playerId()));
+        applyTier(sorted, cancelled, a -> isSpecial(a, SPECIAL_ACTION_TAPESTRY), a -> {
+            if (mode == ReplayMode.OBJECTIVE) {
+                events.connections = events.connections.arm(a.playerId());
+            } else {
+                weaverChainSaga.playTapestry(gameId, eraNumber, a.playerId());
+            }
+        });
         // Written before ANNIHILATE so a same-round Annihilate routes weight to a same-round writing.
         applyTier(
                 sorted,
@@ -389,16 +401,22 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         }
         applyAnnihilateTier(gameId, eraNumber, roundNumber, sorted, cancelled, events);
         applyCascadeTier(gameId, eraNumber, sorted, cancelled, events);
-        // Judged after ANNIHILATE: both need a live target, and a Reweave escapes a same-round Annihilate.
-        applyTier(
-                sorted,
-                cancelled,
-                a -> isSpecial(a, SPECIAL_ACTION_REWEAVE),
-                a -> weaverChainSaga.playReweave(
-                        gameId, eraNumber, a.playerId(), a.targetEventId(), a.targetOutcomeId()));
-        var acceptedThreads = resolveAcceptedThreads(gameId, eraNumber, sorted, cancelled);
-        events.removals.forEach(
-                a -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, a.targetEventId(), a.targetOutcomeId()));
+        List<BufferedAction> acceptedThreads;
+        if (mode == ReplayMode.OBJECTIVE) {
+            acceptedThreads = events.moveConnections(submitted, cancelled);
+            new ConnectionSettlement(eraIndex, publisher, clock).save(gameId, eraNumber, original, events.connections);
+        } else {
+            // Judged after ANNIHILATE: both need a live target, and a Reweave escapes a same-round Annihilate.
+            applyTier(
+                    sorted,
+                    cancelled,
+                    a -> isSpecial(a, SPECIAL_ACTION_REWEAVE),
+                    a -> weaverChainSaga.playReweave(
+                            gameId, eraNumber, a.playerId(), a.targetEventId(), a.targetOutcomeId()));
+            acceptedThreads = resolveAcceptedThreads(gameId, eraNumber, sorted, cancelled);
+            events.removals.forEach(
+                    a -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, a.targetEventId(), a.targetOutcomeId()));
+        }
 
         var corruptTargets = resolveCorruptTargets(sorted, cancelled);
         var amplifyMultipliers = resolveAmplifyMultipliers(sorted, eligibleActionByPlayer, cancelled);
@@ -727,9 +745,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var live = sorted.stream()
                 .filter(a -> isSpecial(a, SPECIAL_ACTION_ANNIHILATE) && !cancelled.contains(a.envelopeEventId()))
                 .toList();
-        var protectedAttempts = events.mode == ReplayMode.OBJECTIVE
-                ? feasibleProtection(gameId, eraNumber, live, events)
-                : Set.<BufferedAction>of();
+        var protectedAttempts =
+                events.mode == ReplayMode.OBJECTIVE ? feasibleProtection(live, events) : Set.<BufferedAction>of();
         // Read before any of this round's Annihilates apply, so neither value depends on submission order.
         var resolutions = new LinkedHashMap<BufferedAction, AnnihilationResolved>();
         for (var a : live) {
@@ -745,10 +762,13 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                                         futureEvent,
                                         events.mode == ReplayMode.OBJECTIVE,
                                         futureEvent.isEligible(a.targetOutcomeId())
-                                                && (events.mode != ReplayMode.OBJECTIVE
-                                                        || protectedAttempts.contains(a))
-                                                && weaverChainSaga.blockAnnihilate(
-                                                        gameId, eraNumber, a.targetEventId(), a.targetOutcomeId()))));
+                                                && (events.mode == ReplayMode.OBJECTIVE
+                                                        ? protectedAttempts.contains(a)
+                                                        : weaverChainSaga.blockAnnihilate(
+                                                                gameId,
+                                                                eraNumber,
+                                                                a.targetEventId(),
+                                                                a.targetOutcomeId())))));
             }
         }
         // Each event's Annihilates are judged by their combined erasure, so submission order never decides which one
@@ -773,18 +793,21 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                         clock)));
     }
 
-    private Set<BufferedAction> feasibleProtection(UUID game, int era, List<BufferedAction> live, ReplayEvents events) {
+    private Set<BufferedAction> feasibleProtection(List<BufferedAction> live, ReplayEvents events) {
         var guarded = new LinkedHashSet<BufferedAction>();
         var grouped = live.stream()
                 .filter(a -> a.targetOutcomeId() != null && a.targetEventId() != null)
                 .collect(Collectors.groupingBy(BufferedAction::targetEventId));
-        grouped.forEach((id, attempts) ->
-                events.find(id).ifPresent(event -> guarded.addAll(protectedAttempts(game, era, event, attempts))));
+        grouped.forEach((id, attempts) -> events.find(id)
+                .ifPresent(event -> guarded.addAll(protectedAttempts(events.connections, event, attempts))));
+        if (!guarded.isEmpty()) {
+            events.connections = events.connections.disarm();
+        }
         return guarded;
     }
 
     private Set<BufferedAction> protectedAttempts(
-            UUID game, int era, FutureEvent event, List<BufferedAction> attempts) {
+            WeaverConnections connections, FutureEvent event, List<BufferedAction> attempts) {
         var remaining = new HashSet<UUID>();
         var candidates = new LinkedHashMap<UUID, BufferedAction>();
         for (var action : attempts) {
@@ -794,7 +817,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             }
             if (!candidates.containsKey(target)
                     && event.canAnnihilate(target, rules.probabilityFloor(), rules.probabilityCeiling())
-                    && weaverChainSaga.protectsPending(game, era, event.id(), target)) {
+                    && connections.protects(event.id(), target)) {
                 candidates.put(target, action);
             } else {
                 remaining.add(target);
@@ -1033,8 +1056,12 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      * round's simultaneous tier for it.
      */
     private Optional<RoundEffect> threadEffect(BufferedAction thread, Rallies rallies) {
-        int magnitude =
-                rallyAdjustedMagnitude(rallies, thread, ShiftKind.PUSH, thread.targetOutcomeId(), rules.threadShift());
+        int magnitude = rallyAdjustedMagnitude(
+                rallies,
+                thread,
+                ShiftKind.PUSH,
+                thread.targetOutcomeId(),
+                rallies.mode() == ReplayMode.OBJECTIVE ? rules.objectiveMarkThreadShift() : rules.threadShift());
         if (magnitude == 0) {
             return Optional.empty();
         }
@@ -1356,6 +1383,39 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     /** Mutable aggregates and unavailable targets belong to one replay; later rounds load persisted state afresh. */
     private final class ReplayEvents {
         private final ReplayMode mode;
+        private WeaverConnections connections;
+
+        private List<BufferedAction> moveConnections(List<BufferedAction> submitted, Set<UUID> cancelled) {
+            var shifts = new ArrayList<BufferedAction>();
+            for (var action : submitted) {
+                boolean thread = isSpecial(action, SPECIAL_ACTION_THREAD);
+                if (!thread && !isSpecial(action, SPECIAL_ACTION_REWEAVE)) {
+                    continue;
+                }
+                var target = new Target(action.targetEventId(), action.targetOutcomeId());
+                boolean blocked = cancelled.contains(action.envelopeEventId());
+                boolean live = !blocked
+                        && find(target.eventId())
+                                .filter(e -> !e.stalled() && e.isEligible(target.outcomeId()))
+                                .isPresent();
+                if (thread) {
+                    var before = connections.pending();
+                    connections = connections.thread(action.playerId(), target, blocked, live);
+                    if (before == null
+                            && connections.pending() != null
+                            && connections.matches().contains(target.eventId())) {
+                        shifts.add(action);
+                    }
+                } else if (live) {
+                    connections = connections.move(action.playerId(), target);
+                }
+            }
+            // Keep the old coordinate addressable until every movement has been judged.
+            for (var erased : removals) {
+                connections = connections.invalidate(new Target(erased.targetEventId(), erased.targetOutcomeId()));
+            }
+            return shifts;
+        }
 
         private final List<BufferedAction> removals = new ArrayList<>();
         private final Set<UUID> shifted = new LinkedHashSet<>();

@@ -122,6 +122,10 @@ public final class GameEventRecords {
                         List.of(Map.of(
                                 "eventId",
                                 futureEventId,
+                                "theme",
+                                "POLITICS",
+                                "successorThemes",
+                                List.of("SURVIVAL", "CONFLICT"),
                                 "title",
                                 "Test Future Event",
                                 "carryOverState",

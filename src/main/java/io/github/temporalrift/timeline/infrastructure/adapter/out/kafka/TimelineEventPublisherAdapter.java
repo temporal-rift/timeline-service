@@ -38,6 +38,7 @@ import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
 import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 
@@ -81,6 +82,7 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
             case CorruptInversionConfirmed e -> publish("CorruptInversionConfirmed", mapper.toWire(e), event);
             case AnnihilationResolved e -> publish("AnnihilationResolved", mapper.toWire(e), event);
             case EraOpeningPublished e -> publish("EraOpeningPublished", mapper.toWire(e), event);
+            case WeaverConnectionStatePublished e -> publish("WeaverConnectionStatePublished", mapper.toWire(e), event);
             case ForesightWritingStateChanged e -> publish("ForesightWritingStateChanged", mapper.toWire(e), event);
             case MimicCopyResolved e -> publish("MimicCopyResolved", mapper.toWire(e), event);
             case ChainLinkThreadedEvent e -> publish("ChainLinkThreaded", mapper.toWire(e), event);
