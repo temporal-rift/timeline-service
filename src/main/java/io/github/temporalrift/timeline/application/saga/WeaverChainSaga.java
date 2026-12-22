@@ -249,6 +249,18 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
             return;
         }
         var chain = chains.findById(saga.chainId());
+        if (eraIndex.objectiveEras(gameId) > 0
+                && (chain.pendingLink() == null || chain.pendingLink().eraNumber() != eraNumber)) {
+            publishSpecialRejected(
+                    gameId,
+                    eraNumber,
+                    playerId,
+                    SPECIAL_TAPESTRY,
+                    saga.chainId(),
+                    OutcomeCoordinate.NONE,
+                    REASON_NO_PENDING_LINK);
+            return;
+        }
         if (chain.length() < 2) {
             publishSpecialRejected(
                     gameId,
@@ -344,7 +356,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
                 gameId,
                 playerId,
                 WeaverChainSagaStatus.OPEN,
-                saga.tapestryProtected(),
+                eraIndex.objectiveEras(gameId) == 0 && saga.tapestryProtected(),
                 saga.tapestryUsedEra(),
                 eraNumber,
                 saga.breakGuardEra()));
@@ -393,8 +405,16 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
 
     @Override
     @Transactional
+    public boolean protectsPending(UUID gameId, int eraNumber, UUID eventId, UUID outcomeId) {
+        return sagas.findOpenByGame(gameId).stream()
+                .filter(saga -> isProtectionArmed(saga, eraNumber))
+                .anyMatch(saga -> matchesPendingLink(chains.findById(saga.chainId()), eraNumber, eventId, outcomeId));
+    }
+
+    @Override
+    @Transactional
     public boolean blockAnnihilate(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId) {
-        if (tapestryRules.protection() != TapestryProtection.BLOCKS_ERASURE) {
+        if (eraIndex.objectiveEras(gameId) == 0 && tapestryRules.protection() != TapestryProtection.BLOCKS_ERASURE) {
             return false;
         }
         boolean blocked = false;
@@ -423,6 +443,10 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
             expirePendingLink(gameId, eraNumber, saga, chain);
         }
         if (!matchesPendingLink(chain, eraNumber, eventId, outcomeId)) {
+            return;
+        }
+        if (eraIndex.objectiveEras(gameId) > 0) {
+            clearPendingLink(gameId, eraNumber, saga, chain, InvalidationCause.OUTCOME_ANNIHILATED);
             return;
         }
         var protection = tapestryRules.protection();

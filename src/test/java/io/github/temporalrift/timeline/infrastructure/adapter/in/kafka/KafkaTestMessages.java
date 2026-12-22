@@ -6,6 +6,8 @@ import java.util.UUID;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
 
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnPayload;
+
 /** Builds {@code game.events}-shaped test messages: real headers, no body envelope wrapper. */
 final class KafkaTestMessages {
 
@@ -16,7 +18,9 @@ final class KafkaTestMessages {
                 .setHeader("eventId", eventId == null ? null : eventId.toString())
                 .setHeader("aggregateId", UUID.randomUUID().toString())
                 .setHeader("aggregateType", "Game")
-                .setHeader("gameId", UUID.randomUUID().toString())
+                .setHeader(
+                        "gameId",
+                        (payload instanceof EventsDrawnPayload draw ? draw.gameId() : UUID.randomUUID()).toString())
                 .setHeader("occurredAt", Instant.now().toString())
                 .setHeader("version", version == null ? null : version.toString())
                 .setHeader("eventType", eventType)

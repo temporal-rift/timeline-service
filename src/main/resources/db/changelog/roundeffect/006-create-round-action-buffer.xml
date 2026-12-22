@@ -71,6 +71,18 @@
       </column>
       <column name="retired_through" type="INT" defaultValueNumeric="0"><constraints nullable="false"/></column>
     </createTable>
+    <createTable tableName="objective_game">
+      <column name="game_id" type="UUID"><constraints primaryKey="true" nullable="false"/></column>
+      <column name="max_eras" type="INT"><constraints nullable="false"/></column>
+    </createTable>
+    <createTable tableName="objective_era">
+      <column name="game_id" type="UUID"><constraints nullable="false"/></column>
+      <column name="era_number" type="INT"><constraints nullable="false"/></column>
+      <column name="opening" type="TEXT"><constraints nullable="false"/></column>
+      <column name="writing" type="TEXT"/>
+      <column name="settlement" type="TEXT"/>
+    </createTable>
+    <addPrimaryKey tableName="objective_era" columnNames="game_id,era_number"/>
     <createTable tableName="round_handoff">
       <column name="game_id" type="UUID"><constraints nullable="false"/></column>
       <column name="era_number" type="INT"><constraints nullable="false"/></column>

@@ -247,6 +247,36 @@ class FutureEventTest {
     }
 
     @Test
+    void fulfillmentRestoresOnlyTheHighBoundaryAndPreservesSealedWeight() {
+        var written = new Outcome(UUID.randomUUID(), "written", 55);
+        var fixed = new Outcome(UUID.randomUUID(), "fixed", 25);
+        var other = new Outcome(UUID.randomUUID(), "other", 20);
+        var event = drafted(UUID.randomUUID(), written, fixed, other);
+        event.sealOutcome(fixed.outcomeId());
+        assertThat(event.fulfill(written.outcomeId(), 61, FLOOR, CEILING)).isPresent();
+        assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(61, 25, 14);
+    }
+
+    @Test
+    void infeasibleFulfillmentLeavesThePostShiftBoardIntact() {
+        var written = new Outcome(UUID.randomUUID(), "written", 55);
+        var fixed = new Outcome(UUID.randomUUID(), "fixed", 40);
+        var event = drafted(UUID.randomUUID(), written, fixed, new Outcome(UUID.randomUUID(), "other", 5));
+        event.sealOutcome(fixed.outcomeId());
+        assertThat(event.fulfill(written.outcomeId(), 61, FLOOR, CEILING)).isEmpty();
+        assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(55, 40, 5);
+    }
+
+    @Test
+    void tiedLeaderHasNoSoleRemovalCredit() {
+        var a = new Outcome(UUID.randomUUID(), "a", 40);
+        var event = drafted(
+                UUID.randomUUID(), a, new Outcome(UUID.randomUUID(), "b", 40), new Outcome(UUID.randomUUID(), "c", 20));
+        assertThat(event.isLeadingEligible(a.outcomeId())).isTrue();
+        assertThat(event.isSoleLeading(a.outcomeId())).isFalse();
+    }
+
+    @Test
     void applyShift_push_increasesTargetAndRedistributesProportionally() {
         var id = UUID.randomUUID();
         var a = new Outcome(UUID.randomUUID(), "a", 50);

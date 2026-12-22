@@ -77,6 +77,50 @@ class FrozenRoundKafkaConsumerTest {
     }
 
     @Test
+    void rejectsForeignForesightMetadataAndConflictingCoordinates() {
+        var special = new HashMap<String, Object>();
+        special.put("specialAction", "ANNIHILATE");
+        special.put("targetEventId", UUID.randomUUID());
+        special.put("targetOutcomeId", UUID.randomUUID());
+        special.put("foresightMode", "PREVIEW_ONLY");
+        reject("plans", List.of(Map.of("playerId", player, "special", special)));
+        special.put("specialAction", "FORESIGHT");
+        reject("plans", List.of(Map.of("playerId", player, "special", special)));
+    }
+
+    @Test
+    void acceptsWritingAndReservationOnlyWithTheirOwnCoordinates() {
+        var write = Map.of(
+                "specialAction",
+                "FORESIGHT",
+                "foresightMode",
+                "WRITE",
+                "targetEventId",
+                UUID.randomUUID(),
+                "targetOutcomeId",
+                UUID.randomUUID());
+        var reserve = Map.of(
+                "specialAction",
+                "FORESIGHT",
+                "foresightMode",
+                "RESERVE",
+                "reservation",
+                Map.of("catalogEventId", UUID.randomUUID(), "outcomeIndex", 0));
+        var input = request();
+        input.put(
+                "plans",
+                List.of(
+                        Map.of("playerId", player, "special", write),
+                        Map.of("playerId", UUID.randomUUID(), "special", reserve)));
+        deliver(input);
+        var capture = ArgumentCaptor.forClass(FrozenRound.class);
+        verify(replay).receive(eq(new Coordinate(game, 1, 1)), capture.capture());
+        var actions = capture.getValue().actions();
+        assertThat(actions.getFirst().targetOutcomeId()).isEqualTo(write.get("targetOutcomeId"));
+        assertThat(actions.getLast().targetOutcomeId()).isNull();
+    }
+
+    @Test
     void rejectsMalformedPlansBeforeReplay() {
         var plan = Map.of("playerId", player);
         reject("plans", List.of(plan, plan));

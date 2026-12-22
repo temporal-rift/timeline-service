@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
@@ -17,6 +18,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -36,10 +38,14 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Ev
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnPayload;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
+import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
+import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.EraStateCleared;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.OutcomeAnnihilated;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
+import io.github.temporalrift.timeline.domain.event.TerminalResolution;
+import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
 import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
@@ -108,6 +114,62 @@ class EventsDrawnGameEventHandlerTest {
                 objectMapper,
                 clock,
                 new GameEventIngestion(processedEvents, skipMetrics, gameScope));
+    }
+
+    @Test
+    void objectiveOpeningRestoresLiveWeightsAndAppliesOnlySelectedCarry() {
+        var game = UUID.randomUUID();
+        var id = UUID.randomUUID();
+        var other = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var z = UUID.randomUUID();
+        var carried = FutureEvent.replay(
+                id,
+                List.of(new FutureEventDrafted(
+                        id, List.of(new Outcome(x, "a", 0), new Outcome(y, "b", 65), new Outcome(z, "c", 35)))));
+        var payload = new EventsDrawnPayload(
+                game,
+                2,
+                List.of(new EventsDrawnFutureEvent(
+                        id,
+                        null,
+                        null,
+                        null,
+                        "selected",
+                        List.of(
+                                new EventsDrawnOutcome(x, 0, "a", 50),
+                                new EventsDrawnOutcome(y, 1, "b", 30),
+                                new EventsDrawnOutcome(z, 2, "c", 20)),
+                        CarryOverState.STALLED)));
+        given(processedEvents.claim(any(), eq(CONSUMER))).willReturn(true);
+        given(eraIndex.objectiveEras(game)).willReturn(5);
+        given(eraIndex.settlement(game, 1))
+                .willReturn(Optional.of(new EraResolutionCompleted(
+                        game,
+                        1,
+                        List.of(
+                                new TerminalResolution(other, 0, TerminalState.CASCADED, null),
+                                new TerminalResolution(id, 1, TerminalState.STALLED, null)))));
+        given(futureEvents.findById(id)).willReturn(carried);
+        given(cascadeCarryForward.findByGameAndEra(game, 2))
+                .willReturn(List.of(new CascadeCarryForward(UUID.randomUUID(), id, x)));
+        var expected = new EraOpeningPublished(
+                game,
+                2,
+                List.of(new EraOpeningPublished.Event(
+                        id,
+                        List.of(
+                                new EraOpeningPublished.Branch(x, 0, false),
+                                new EraOpeningPublished.Branch(y, 65, true),
+                                new EraOpeningPublished.Branch(z, 35, true)))));
+        given(eraIndex.open(expected)).willReturn(true);
+        consumer.handle(KafkaTestMessages.withHeaders(payload, UUID.randomUUID(), EVENT_TYPE, 1));
+        given(eraIndex.opening(game, 2)).willReturn(Optional.of(expected));
+        consumer.handle(KafkaTestMessages.withHeaders(payload, UUID.randomUUID(), EVENT_TYPE, 1));
+        then(eraIndex).should().add(id, game, 2, 0);
+        then(futureEvents).should(never()).findById(other);
+        then(publisher).should().publish(argThat(message -> expected.equals(message.payload())));
     }
 
     @Test

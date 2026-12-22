@@ -10,4 +10,12 @@ For rollback, first stop new two-slot creation and let upgraded consumers finish
 
 ## Repairing rejected input
 
+The repair preserves a recorded close and any resolution request. If a later round was waiting for
+an earlier settlement, repair the failing round first, then retry the earlier delivery that rolled
+back. The corrected input can settle against an existing close. A settled row cannot be repaired.
+
+Before enabling objective games, verify that only trusted backend consumers can read
+`timeline.events`. Its writing notifications include private coordinates. Restrict projections
+to the named player and keep client principals off the broker topic.
+
 If the saved plan itself is invalid, pause delivery for the affected game and have an authorized database operator inspect the pending coordinate and its PostgreSQL row revision (`xmin::text`). Run `abort-pending-plan.sql` with that game, era, round and revision in a transaction. Commit only on one updated row. On zero, recheck state. Replay the corrected restricted request with a fresh event ID and then retry the failed close. Never copy plans into public records or logs.

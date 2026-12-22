@@ -132,6 +132,40 @@ class WeaverChainSagaTest {
     private record Coordinate(UUID eventId, UUID outcomeId) {}
 
     @Test
+    void objectiveTapestryStaysBoundToTheOriginalCoordinate() {
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        var x = liveOutcome(ERA);
+        openChainWithPendingLink(2, x);
+        saga.playTapestry(GAME_ID, ERA, PLAYER_ID);
+        assertThat(saga.protectsPending(GAME_ID, ERA, x.eventId(), x.outcomeId()))
+                .isTrue();
+        var y = liveOutcome(ERA);
+        saga.playReweave(GAME_ID, ERA, PLAYER_ID, y.eventId(), y.outcomeId());
+        assertThat(saga.blockAnnihilate(GAME_ID, ERA, y.eventId(), y.outcomeId()))
+                .isFalse();
+    }
+
+    @Test
+    void objectiveTapestryCannotRearmAfterConsumption() {
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        var x = liveOutcome(ERA);
+        var chainId = openChainWithPendingLink(2, x);
+        saga.playTapestry(GAME_ID, ERA, PLAYER_ID);
+        assertThat(saga.blockAnnihilate(GAME_ID, ERA, x.eventId(), x.outcomeId()))
+                .isTrue();
+        saga.playTapestry(GAME_ID, ERA, PLAYER_ID);
+        assertThat(saga.blockAnnihilate(GAME_ID, ERA, x.eventId(), x.outcomeId()))
+                .isFalse();
+        var y = liveOutcome(ERA);
+        saga.playReweave(GAME_ID, ERA, PLAYER_ID, y.eventId(), y.outcomeId());
+        saga.annihilateOutcome(GAME_ID, ERA, x.eventId(), x.outcomeId());
+        assertThat(chains.findById(chainId).pendingLink().outcomeId()).isEqualTo(y.outcomeId());
+        saga.annihilateOutcome(GAME_ID, ERA, y.eventId(), y.outcomeId());
+        assertThat(chains.findById(chainId).pendingLink()).isNull();
+        assertThat(chains.findById(chainId).length()).isEqualTo(2);
+    }
+
+    @Test
     void blockingTapestryProtectsThePendingOutcomeOnceAndItCanStillConfirm() {
         protection = TapestryProtection.BLOCKS_ERASURE;
         var chainId = openChainWithConfirmedLinks(2);

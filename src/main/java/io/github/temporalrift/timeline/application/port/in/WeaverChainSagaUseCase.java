@@ -19,6 +19,8 @@ public interface WeaverChainSagaUseCase {
     /** Moves the chain's pending link to a different live outcome of the current era; the link stays pending. */
     void playReweave(UUID gameId, int eraNumber, UUID playerId, UUID targetEventId, UUID targetOutcomeId);
 
+    boolean protectsPending(UUID gameId, int eraNumber, UUID eventId, UUID outcomeId);
+
     /** Consumes any matching current-era blocking protection before erasure. Returns whether to block this play. */
     boolean blockAnnihilate(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId);
 
