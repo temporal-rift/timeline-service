@@ -163,23 +163,27 @@ class JpaPortContractTest
     void gameplayCatalogExcludesControlTablesAndOrdersEventsBeforeClaims() throws IOException {
         var catalog =
                 new ClassPathResource("operations/gameplay-tables.sql").getContentAsString(StandardCharsets.UTF_8);
-        var tables = jdbcTemplate.queryForList(catalog, String.class);
-        assertThat(tables)
-                .anyMatch(table -> table.endsWith(".game_membership"))
-                .noneMatch(table -> table.contains(".simulation_") || table.contains(".databasechangelog"));
-        assertThat(tables)
-                .extracting(table -> table.substring(table.lastIndexOf('.') + 1))
+        var commands = jdbcTemplate.queryForMap(catalog);
+        assertThat(commands.values())
+                .allSatisfy(command -> assertThat(command.toString())
+                        .contains(".game_membership")
+                        .doesNotContain(".simulation_", ".databasechangelog"));
+        assertThat(commands.get("discard_sql").toString())
                 .containsSubsequence("outbox_events", "outbox_delivery_claim");
     }
 
     @Test
     void gameplayCleanupHandlesQuotedTableNames() {
         transactions().executeWithoutResult(status -> {
-            jdbcTemplate.execute("CREATE TABLE \"gameplay fixture\" (value int)");
-            jdbcTemplate.update("INSERT INTO \"gameplay fixture\" VALUES (1)");
+            jdbcTemplate.execute("CREATE TABLE \"gameplay \"\"fixture; --\" (value int)");
+            jdbcTemplate.update("INSERT INTO \"gameplay \"\"fixture; --\" VALUES (1)");
+            jdbcTemplate.execute("CREATE TABLE simulation_fixture (value int)");
+            jdbcTemplate.update("INSERT INTO simulation_fixture VALUES (1)");
             assertThat(gameplayDiscard.isClean()).isFalse();
             gameplayDiscard.discardAll();
             assertThat(gameplayDiscard.isClean()).isTrue();
+            assertThat(jdbcTemplate.queryForObject("SELECT value FROM simulation_fixture", Integer.class))
+                    .isOne();
             status.setRollbackOnly();
         });
     }

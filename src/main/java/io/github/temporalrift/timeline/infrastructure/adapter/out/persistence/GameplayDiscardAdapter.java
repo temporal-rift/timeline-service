@@ -2,8 +2,7 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Optional;
 
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
@@ -28,28 +27,23 @@ class GameplayDiscardAdapter implements GameplayDiscard {
                 new ClassPathResource("operations/gameplay-tables.sql").getContentAsString(StandardCharsets.UTF_8);
     }
 
-    // Only the database supplies these schema-qualified, quoted identifiers. They cannot be bind parameters.
-    private List<String> gameplayTables() {
-        return jdbc.sql(tableCatalog).query(String.class).list();
+    private record MaintenanceStatements(String checkSql, String discardSql) {}
+
+    private Optional<MaintenanceStatements> statements() {
+        return jdbc.sql(tableCatalog).query(MaintenanceStatements.class).optional();
     }
 
     @Override
     public boolean isClean() {
-        var tables = gameplayTables();
-        if (tables.isEmpty()) {
-            return true;
-        }
-        var rows = tables.stream().map(table -> "SELECT 1 FROM " + table).collect(Collectors.joining(" UNION ALL "));
-        return jdbc.sql("SELECT NOT EXISTS (" + rows + ")").query(Boolean.class).single();
+        return statements()
+                .map(commands ->
+                        jdbc.sql(commands.checkSql()).query(Boolean.class).single())
+                .orElse(true);
     }
 
     @Override
     @Transactional
     public void discardAll() {
-        var tables = gameplayTables();
-        if (!tables.isEmpty()) {
-            jdbc.sql("TRUNCATE TABLE " + String.join(", ", tables) + " RESTART IDENTITY CASCADE")
-                    .update();
-        }
+        statements().ifPresent(commands -> jdbc.sql(commands.discardSql()).update());
     }
 }
