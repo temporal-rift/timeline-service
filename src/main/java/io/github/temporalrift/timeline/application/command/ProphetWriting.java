@@ -36,15 +36,24 @@ public record ProphetWriting(
             return;
         }
         var event = events.findById(eventId);
-        if (index.writing(game, era).isPresent()) {
-            throw new IllegalStateException("Reservation must precede current writing");
+        if (index.writing(game, era).isPresent()
+                || event.stalled()
+                || event.resolved()
+                || !event.isEligible(outcomeId)) {
+            throw invalidActivation(game, era, eventId, outcomeId);
         }
-        var written = event.writeOutcome(outcomeId, 0).orElseThrow();
+        var written =
+                event.writeOutcome(outcomeId, 0).orElseThrow(() -> invalidActivation(game, era, eventId, outcomeId));
         events.append(eventId, written);
         var writing = new Writing(reservation.playerId(), eventId, outcomeId, null);
         index.saveWriting(game, era, writing);
         publishReservation(game, era, era, reservation, Status.ACTIVATED, eventId, outcomeId);
         publishWriting(game, era, writing, State.ACTIVE);
+    }
+
+    private static IllegalStateException invalidActivation(UUID game, int era, UUID event, UUID outcome) {
+        return new IllegalStateException("Invalid reservation activation for game %s, era %d, event %s, outcome %s"
+                .formatted(game, era, event, outcome));
     }
 
     public void write(UUID game, int era, int round, UUID player, FutureEvent event, UUID outcome) {

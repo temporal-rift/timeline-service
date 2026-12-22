@@ -234,18 +234,19 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         }
         finishRound(coordinate, next, maxEras > 0 ? ReplayMode.OBJECTIVE : ReplayMode.TWO_SLOT);
         if (maxEras > 0) {
-            drainReadyRounds(coordinate);
+            drainReadyRounds(coordinate, maxEras);
         }
     }
 
     /** The game lock covers all rounds. A restricted delivery can lag several public closes. */
-    private void drainReadyRounds(Coordinate settled) {
+    private void drainReadyRounds(Coordinate settled, int maxEras) {
         for (int round = settled.roundNumber() + 1; round <= FINAL_ROUND; round++) {
             var key = new Coordinate(settled.gameId(), settled.eraNumber(), round);
             var pending = handoffs.lock(key);
             if (!pending.ready()) {
                 return;
             }
+            requireObjectiveRound(key, pending.input(), maxEras);
             finishRound(key, pending, ReplayMode.OBJECTIVE);
         }
     }
@@ -312,10 +313,23 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             throw new IllegalArgumentException("Invalid objective round");
         }
         validateDenialWindow(input, round, era == maxEras);
+        validateForesightWindow(input, round, era == maxEras);
         for (var action : input.actions()) {
             if ((action.targetEventId() != null && !active.contains(action.targetEventId()))
                     || !active.containsAll(action.targetEventIds())) {
                 throw new IllegalArgumentException("Target outside the active era");
+            }
+        }
+    }
+
+    private static void validateForesightWindow(FrozenRound input, int round, boolean finalEra) {
+        for (var action : input.actions()) {
+            if (!isSpecial(action, SPECIAL_ACTION_FORESIGHT)) {
+                continue;
+            }
+            var mode = action.foresightMode();
+            if (mode == null || !mode.allowedIn(round, finalEra)) {
+                throw new IllegalArgumentException("Invalid Foresight mode for objective round");
             }
         }
     }

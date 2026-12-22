@@ -215,29 +215,69 @@ class EventsDrawnGameEventHandlerTest {
                 id,
                 List.of(new FutureEventDrafted(
                         id, List.of(new Outcome(x, "a", 50), new Outcome(y, "b", 30), new Outcome(z, "c", 20)))));
+        var carryId = UUID.randomUUID();
+        var carryX = UUID.randomUUID();
+        var carryY = UUID.randomUUID();
+        var carryZ = UUID.randomUUID();
+        var carried = FutureEvent.replay(
+                carryId,
+                List.of(new FutureEventDrafted(
+                        carryId,
+                        List.of(
+                                new Outcome(carryX, "a", 50),
+                                new Outcome(carryY, "b", 30),
+                                new Outcome(carryZ, "c", 20)))));
+        var carry = new EventsDrawnFutureEvent(
+                carryId,
+                catalog,
+                EventTheme.SURVIVAL,
+                List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
+                "carried",
+                List.of(
+                        new EventsDrawnOutcome(carryX, 0, "a", 50),
+                        new EventsDrawnOutcome(carryY, 1, "b", 30),
+                        new EventsDrawnOutcome(carryZ, 2, "c", 20)),
+                CarryOverState.STALLED);
         var payload = new EventsDrawnPayload(
                 game,
                 5,
-                List.of(new EventsDrawnFutureEvent(
-                        id,
-                        catalog,
-                        EventTheme.SURVIVAL,
-                        List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
-                        "fresh",
-                        List.of(
-                                new EventsDrawnOutcome(x, 0, "a", 50),
-                                new EventsDrawnOutcome(y, 1, "b", 30),
-                                new EventsDrawnOutcome(z, 2, "c", 20)),
-                        CarryOverState.FRESH)));
+                List.of(
+                        carry,
+                        new EventsDrawnFutureEvent(
+                                id,
+                                catalog,
+                                EventTheme.SURVIVAL,
+                                List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
+                                "fresh",
+                                List.of(
+                                        new EventsDrawnOutcome(x, 0, "a", 50),
+                                        new EventsDrawnOutcome(y, 1, "b", 30),
+                                        new EventsDrawnOutcome(z, 2, "c", 20)),
+                                CarryOverState.FRESH)));
         given(processedEvents.claim(any(), eq(CONSUMER))).willReturn(true);
         given(eraIndex.objectiveEras(game)).willReturn(5);
         given(eraIndex.connections(game, 4))
                 .willReturn(Optional.of(new WeaverConnections(
-                        WeaverConnections.Lineage.EMPTY, Map.of(), List.of(), null, false, false, null)));
-        given(eraIndex.settlement(game, 4)).willReturn(Optional.of(new EraResolutionCompleted(game, 4, List.of())));
+                        WeaverConnections.Lineage.EMPTY,
+                        Map.of(
+                                carryId,
+                                new WeaverConnections.Print(
+                                        Theme.SURVIVAL, List.of(Theme.INFRASTRUCTURE, Theme.POLITICS))),
+                        List.of(),
+                        null,
+                        false,
+                        false,
+                        null)));
+        given(eraIndex.settlement(game, 4))
+                .willReturn(Optional.of(new EraResolutionCompleted(
+                        game, 4, List.of(new TerminalResolution(carryId, 0, TerminalState.STALLED, null)))));
         given(eraIndex.reservation(game, 4)).willReturn(Optional.of(new Reservation(player, catalog, 1)));
         given(futureEvents.findById(id)).willReturn(fresh);
-        var opening = new EraOpeningPublished(game, 5, List.of(EraOpeningPublished.Event.snapshot(fresh)));
+        given(futureEvents.findById(carryId)).willReturn(carried);
+        var opening = new EraOpeningPublished(
+                game,
+                5,
+                List.of(EraOpeningPublished.Event.snapshot(carried), EraOpeningPublished.Event.snapshot(fresh)));
         given(eraIndex.open(opening)).willReturn(true);
 
         consumer.handle(KafkaTestMessages.withHeaders(payload, UUID.randomUUID(), EVENT_TYPE, 1));
@@ -245,7 +285,11 @@ class EventsDrawnGameEventHandlerTest {
         consumer.handle(KafkaTestMessages.withHeaders(payload, UUID.randomUUID(), EVENT_TYPE, 1));
 
         then(eraIndex).should().saveWriting(game, 5, new Writing(player, id, y, null));
+        then(eraIndex).should().add(carryId, game, 5, 0);
+        then(eraIndex).should().add(id, game, 5, 1);
+        assertThat(carried.writtenOutcome()).isEmpty();
         assertThat(fresh.writtenOutcome().orElseThrow().outcomeId()).isEqualTo(y);
+        assertThat(fresh.writtenOutcome().orElseThrow().roundNumber()).isZero();
         var activated = new ForesightReservationChanged(game, 5, player, 5, catalog, 1, Status.ACTIVATED, id, y);
         var order = inOrder(publisher);
         order.verify(publisher).publish(argThat(message -> activated.equals(message.payload())));

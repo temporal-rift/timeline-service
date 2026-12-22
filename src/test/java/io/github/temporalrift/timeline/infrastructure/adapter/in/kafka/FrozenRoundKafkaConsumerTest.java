@@ -110,6 +110,7 @@ class FrozenRoundKafkaConsumerTest {
                 "reservation",
                 Map.of("catalogEventId", catalog, "outcomeIndex", 1));
         var input = request();
+        input.put("roundNumber", 2);
         input.put(
                 "plans",
                 List.of(
@@ -117,7 +118,7 @@ class FrozenRoundKafkaConsumerTest {
                         Map.of("playerId", UUID.randomUUID(), "special", reserve)));
         deliver(input);
         var capture = ArgumentCaptor.forClass(FrozenRound.class);
-        verify(replay).receive(eq(new Coordinate(game, 1, 1)), capture.capture());
+        verify(replay).receive(eq(new Coordinate(game, 1, 2)), capture.capture());
         var actions = capture.getValue().actions();
         assertThat(actions.getFirst().targetOutcomeId()).isEqualTo(write.get("targetOutcomeId"));
         assertThat(actions.getFirst().foresightMode()).isEqualTo(ForesightMode.WRITE);

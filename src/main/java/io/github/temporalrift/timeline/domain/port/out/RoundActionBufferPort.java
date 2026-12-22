@@ -29,7 +29,15 @@ public interface RoundActionBufferPort {
         WRITE,
         WRITE_AND_PREVIEW,
         PREVIEW_ONLY,
-        RESERVE
+        RESERVE;
+
+        public boolean allowedIn(int round, boolean finalEra) {
+            return switch (this) {
+                case WRITE -> round == 1 || round == 2;
+                case WRITE_AND_PREVIEW, PREVIEW_ONLY -> round == 1 && !finalEra;
+                case RESERVE -> round == 2 && !finalEra;
+            };
+        }
     }
 
     record Reservation(UUID catalogEventId, int catalogOutcomeIndex) {}

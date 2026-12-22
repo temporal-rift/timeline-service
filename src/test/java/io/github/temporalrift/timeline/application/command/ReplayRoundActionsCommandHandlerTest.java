@@ -350,6 +350,70 @@ class ReplayRoundActionsCommandHandlerTest {
         then(eraIndex).should(never()).reserve(any(), anyInt(), any());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "1,1,RESERVE",
+        "1,2,WRITE_AND_PREVIEW",
+        "1,2,PREVIEW_ONLY",
+        "1,3,WRITE",
+        "1,3,WRITE_AND_PREVIEW",
+        "1,3,PREVIEW_ONLY",
+        "1,3,RESERVE",
+        "5,1,WRITE_AND_PREVIEW",
+        "5,1,PREVIEW_ONLY",
+        "5,2,RESERVE"
+    })
+    void illegalObjectiveForecastNeverSettles(int era, int round, ForesightMode mode) {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 50));
+        var key = new Coordinate(GAME_ID, era, round);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, era))
+                .willReturn(Optional.of(
+                        new EraOpeningPublished(GAME_ID, era, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        var writing = mode == ForesightMode.WRITE || mode == ForesightMode.WRITE_AND_PREVIEW;
+        var action = forecast(
+                player,
+                mode,
+                writing ? id : null,
+                writing ? x : null,
+                mode == ForesightMode.RESERVE ? new Reservation(UUID.randomUUID(), 1) : null);
+        var input = new FrozenRound(List.of(action), Set.of());
+        assertThatThrownBy(() -> handler.receive(key, input))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Foresight");
+        then(handoffs).should(never()).save(any(), any());
+        then(futureEvents).shouldHaveNoInteractions();
+        then(publisher).shouldHaveNoInteractions();
+    }
+
+    @Test
+    void activatedWritingCanArmFulfillmentInRoundOne() {
+        var id = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var event = drafted(id, outcome(target, 61), outcome(UUID.randomUUID(), 24), outcome(UUID.randomUUID(), 15));
+        event.writeOutcome(target, 0).orElseThrow();
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(
+                        GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(
+                        new WeaverConnections(Lineage.EMPTY, Map.of(), List.of(), null, false, false, null)));
+        given(eraIndex.writing(GAME_ID, ERA_NUMBER)).willReturn(Optional.of(new Writing(player, id, target, null)));
+        given(futureEvents.findById(id)).willReturn(event);
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 2))).willReturn(Handoff.EMPTY);
+        given(bandRules.bandMediumMax()).willReturn(60);
+        handler.receive(key, new FrozenRound(List.of(specialActionBy(player, "FULFILLMENT", id, null)), Set.of()));
+        then(eraIndex).should().saveWriting(GAME_ID, ERA_NUMBER, new Writing(player, id, target, 61));
+    }
+
     @Test
     void objectivePlanCannotCombineHardDenialsEvenWhenOneSlotIsCancelled() {
         var id = UUID.randomUUID();
