@@ -25,6 +25,23 @@ public interface RoundActionBufferPort {
         SPECIAL_ACTION_PLAYED
     }
 
+    enum ForesightMode {
+        WRITE,
+        WRITE_AND_PREVIEW,
+        PREVIEW_ONLY,
+        RESERVE;
+
+        public boolean allowedIn(int round, boolean finalEra) {
+            return switch (this) {
+                case WRITE -> round == 1 || round == 2;
+                case WRITE_AND_PREVIEW, PREVIEW_ONLY -> round == 1 && !finalEra;
+                case RESERVE -> round == 2 && !finalEra;
+            };
+        }
+    }
+
+    record Reservation(UUID catalogEventId, int catalogOutcomeIndex) {}
+
     /**
      * A buffered, not-yet-applied round action. {@code cardType} is populated for {@code CARD_PLAYED} only;
      * {@code specialAction} for {@code SPECIAL_ACTION_PLAYED} only. {@code cardInstanceId}/{@code sourceOutcomeId}/
@@ -50,7 +67,41 @@ public interface RoundActionBufferPort {
             UUID targetPlayerId,
             List<UUID> targetPlayerIds,
             CardGrade grade,
-            UUID envelopeEventId) {
+            UUID envelopeEventId,
+            ForesightMode foresightMode,
+            Reservation reservation) {
+        public BufferedAction(
+                ActionKind kind,
+                String cardType,
+                String specialAction,
+                UUID playerId,
+                UUID cardInstanceId,
+                UUID targetEventId,
+                List<UUID> targetEventIds,
+                UUID sourceOutcomeId,
+                UUID targetOutcomeId,
+                UUID targetPlayerId,
+                List<UUID> targetPlayerIds,
+                CardGrade grade,
+                UUID envelopeEventId) {
+            this(
+                    kind,
+                    cardType,
+                    specialAction,
+                    playerId,
+                    cardInstanceId,
+                    targetEventId,
+                    targetEventIds,
+                    sourceOutcomeId,
+                    targetOutcomeId,
+                    targetPlayerId,
+                    targetPlayerIds,
+                    grade,
+                    envelopeEventId,
+                    null,
+                    null);
+        }
+
         public BufferedAction {
             targetEventIds = targetEventIds == null ? List.of() : List.copyOf(targetEventIds);
             targetPlayerIds = targetPlayerIds == null ? List.of() : List.copyOf(targetPlayerIds);

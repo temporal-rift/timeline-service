@@ -50,6 +50,7 @@ import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
+import io.github.temporalrift.timeline.domain.event.ForesightReservationChanged;
 import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
@@ -81,6 +82,8 @@ import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
@@ -210,7 +213,7 @@ class ReplayRoundActionsCommandHandlerTest {
         var key = objectiveSecondRound(event);
         given(eraIndex.writing(GAME_ID, ERA_NUMBER)).willReturn(Optional.of(new Writing(actor, id, x, 61)));
         handler.receive(key, new FrozenRound(List.of(specialAction("ANNIHILATE", id, x)), Set.of()));
-        then(eraIndex).should().saveWriting(GAME_ID, ERA_NUMBER, new Writing(actor, id, x, null));
+        then(eraIndex).should().saveWriting(GAME_ID, ERA_NUMBER, new Writing(actor, id, x, null, true));
         var voided = new ForesightWritingStateChanged(
                 GAME_ID, ERA_NUMBER, actor, id, x, ForesightWritingStateChanged.State.VOIDED);
         then(publisher).should().publish(argThat(message -> voided.equals(message.payload())));
@@ -306,8 +309,109 @@ class ReplayRoundActionsCommandHandlerTest {
         handler.receive(
                 key,
                 new FrozenRound(
-                        List.of(specialAction("ANNIHILATE", id, x), specialAction("FORESIGHT", id, y)), Set.of()));
+                        List.of(
+                                specialAction("ANNIHILATE", id, x),
+                                forecast(UUID.randomUUID(), ForesightMode.WRITE, id, y, null)),
+                        Set.of()));
         assertThat(probabilityOf(event, y)).isEqualTo(80);
+    }
+
+    @Test
+    void objectiveReservationDoesNotReplaceCurrentWriting() {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var catalog = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
+        event.writeOutcome(x, 1);
+        var key = objectiveSecondRound(event);
+        var reservation = new FutureEventEraIndexPort.Reservation(actor, catalog, 1);
+        given(eraIndex.reserve(GAME_ID, ERA_NUMBER, reservation)).willReturn(true);
+        handler.receive(
+                key,
+                new FrozenRound(
+                        List.of(forecast(actor, ForesightMode.RESERVE, null, null, new Reservation(catalog, 1))),
+                        Set.of()));
+        assertThat(event.writtenOutcome().orElseThrow().outcomeId()).isEqualTo(x);
+        then(eraIndex).should(never()).saveWriting(any(), anyInt(), any());
+        then(publisher)
+                .should()
+                .publish(argThat(message -> message.payload() instanceof ForesightReservationChanged fact
+                        && fact.catalogEventId().equals(catalog)
+                        && fact.outcomeIndex() == 1));
+    }
+
+    @Test
+    void cancelledReserveDoesNotCreateFutureState() {
+        var id = UUID.randomUUID();
+        var key = objectiveSecondRound(drafted(id, outcome(UUID.randomUUID(), 50), outcome(UUID.randomUUID(), 50)));
+        var action =
+                forecast(UUID.randomUUID(), ForesightMode.RESERVE, null, null, new Reservation(UUID.randomUUID(), 1));
+        handler.receive(key, new FrozenRound(List.of(action), Set.of(action.envelopeEventId())));
+        then(eraIndex).should(never()).reserve(any(), anyInt(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "1,1,RESERVE",
+        "1,2,WRITE_AND_PREVIEW",
+        "1,2,PREVIEW_ONLY",
+        "1,3,WRITE",
+        "1,3,WRITE_AND_PREVIEW",
+        "1,3,PREVIEW_ONLY",
+        "1,3,RESERVE",
+        "5,1,WRITE_AND_PREVIEW",
+        "5,1,PREVIEW_ONLY",
+        "5,2,RESERVE"
+    })
+    void illegalObjectiveForecastNeverSettles(int era, int round, ForesightMode mode) {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 50));
+        var key = new Coordinate(GAME_ID, era, round);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, era))
+                .willReturn(Optional.of(
+                        new EraOpeningPublished(GAME_ID, era, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        var writing = mode == ForesightMode.WRITE || mode == ForesightMode.WRITE_AND_PREVIEW;
+        var action = forecast(
+                player,
+                mode,
+                writing ? id : null,
+                writing ? x : null,
+                mode == ForesightMode.RESERVE ? new Reservation(UUID.randomUUID(), 1) : null);
+        var input = new FrozenRound(List.of(action), Set.of());
+        assertThatThrownBy(() -> handler.receive(key, input))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Foresight");
+        then(handoffs).should(never()).save(any(), any());
+        then(futureEvents).shouldHaveNoInteractions();
+        then(publisher).shouldHaveNoInteractions();
+    }
+
+    @Test
+    void activatedWritingCanArmFulfillmentInRoundOne() {
+        var id = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var event = drafted(id, outcome(target, 61), outcome(UUID.randomUUID(), 24), outcome(UUID.randomUUID(), 15));
+        event.writeOutcome(target, 0).orElseThrow();
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(
+                        GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of())));
+        given(eraIndex.writing(GAME_ID, ERA_NUMBER)).willReturn(Optional.of(new Writing(player, id, target, null)));
+        given(futureEvents.findById(id)).willReturn(event);
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 2))).willReturn(Handoff.EMPTY);
+        given(bandRules.bandMediumMax()).willReturn(60);
+        handler.receive(key, new FrozenRound(List.of(specialActionBy(player, "FULFILLMENT", id, null)), Set.of()));
+        then(eraIndex).should().saveWriting(GAME_ID, ERA_NUMBER, new Writing(player, id, target, 61));
     }
 
     @Test
@@ -4188,6 +4292,26 @@ class ReplayRoundActionsCommandHandlerTest {
 
     private static BufferedAction specialAction(String specialAction, UUID targetEventId, UUID targetOutcomeId) {
         return specialActionBy(UUID.randomUUID(), specialAction, targetEventId, targetOutcomeId);
+    }
+
+    private static BufferedAction forecast(
+            UUID player, ForesightMode mode, UUID event, UUID outcome, Reservation reservation) {
+        return new BufferedAction(
+                ActionKind.SPECIAL_ACTION_PLAYED,
+                null,
+                "FORESIGHT",
+                player,
+                null,
+                event,
+                null,
+                null,
+                outcome,
+                null,
+                null,
+                null,
+                UUID.randomUUID(),
+                mode,
+                reservation);
     }
 
     private static BufferedAction specialActionBy(

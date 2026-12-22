@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.application.command;
 
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.UUID;
 
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
@@ -38,7 +39,9 @@ public record ConnectionSettlement(FutureEventEraIndexPort index, TimelineEventP
         // OutcomeApplied retains the exact eligible weights used by the draw, even across a paradox phase.
         var settled = clean ? state.settleDraw(era, events.findById(pending.eventId())) : state.settleWithoutDraw();
         save(game, era, state, settled.state());
-        var completed = new EraResolutionCompleted(game, era, result.terminalResolutions(), settled.evaluations());
+        var evaluations = new ArrayList<>(settled.evaluations());
+        new ProphetWriting(index, events, publisher, clock).evaluate(result).ifPresent(evaluations::add);
+        var completed = new EraResolutionCompleted(game, era, result.terminalResolutions(), evaluations);
         index.complete(completed);
         return completed;
     }

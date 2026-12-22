@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import java.util.Map;
@@ -25,6 +26,7 @@ import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublish
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
@@ -105,6 +107,12 @@ class JpaFutureEventEraIndexAdapterTest {
         assertThat(eraIndex.open(reference)).isTrue();
         var writing = new Writing(UUID.randomUUID(), event, outcome, 61);
         eraIndex.saveWriting(game, 1, writing);
+        var reservation = new Reservation(writing.playerId(), UUID.randomUUID(), 1);
+        assertThat(eraIndex.reserve(game, 1, reservation)).isTrue();
+        assertThat(eraIndex.reserve(game, 1, new Reservation(writing.playerId(), UUID.randomUUID(), 0)))
+                .isFalse();
+        assertThat(eraIndex.reservation(game, 1)).contains(reservation);
+        assertThat(eraIndex.reservation(game, 2)).isEmpty();
         var cards = Map.of(event, new Print(Theme.SURVIVAL, List.of(Theme.POLITICS, Theme.CONFLICT)));
         var state = WeaverConnections.open(Lineage.EMPTY, reference, cards)
                 .thread(UUID.randomUUID(), new Target(event, outcome), ThreadStatus.LIVE);
@@ -120,6 +128,22 @@ class JpaFutureEventEraIndexAdapterTest {
                 game, 1, List.of(new TerminalResolution(event, 0, TerminalState.STALLED, null)));
         eraIndex.complete(result);
         assertThat(eraIndex.settlement(game, 1)).contains(result);
+    }
+
+    @Test
+    void settledEraRejectsNewReservationsAndWritings() {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.open(new EraOpeningPublished(game, 1, List.of()));
+        eraIndex.complete(new EraResolutionCompleted(game, 1, List.of()));
+
+        assertThat(eraIndex.reserve(game, 1, new Reservation(player, UUID.randomUUID(), 0)))
+                .isFalse();
+        assertThat(eraIndex.reservation(game, 1)).isEmpty();
+        var writing = new Writing(player, UUID.randomUUID(), UUID.randomUUID(), null);
+        assertThatThrownBy(() -> eraIndex.saveWriting(game, 1, writing)).isInstanceOf(IllegalStateException.class);
+        assertThat(eraIndex.writing(game, 1)).isEmpty();
     }
 
     @Test

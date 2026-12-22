@@ -71,7 +71,22 @@ interface ObjectiveEraJpaRepository extends Repository<ObjectiveEraEntity, Objec
     @Transactional
     @Query("""
             update ObjectiveEraEntity era set era.writing = :writing
+            where era.gameId = :gameId and era.eraNumber = :eraNumber and era.settlement is null
+            """)
+    int saveWriting(UUID gameId, int eraNumber, String writing);
+
+    @Query("""
+            select era.reservation from ObjectiveEraEntity era
             where era.gameId = :gameId and era.eraNumber = :eraNumber
             """)
-    void saveWriting(UUID gameId, int eraNumber, String writing);
+    Optional<String> reservation(UUID gameId, int eraNumber);
+
+    @Modifying
+    @Transactional
+    @Query("""
+            update ObjectiveEraEntity era set era.reservation = :reservation
+            where era.gameId = :gameId and era.eraNumber = :eraNumber
+              and era.reservation is null and era.settlement is null
+            """)
+    int reserve(UUID gameId, int eraNumber, String reservation);
 }

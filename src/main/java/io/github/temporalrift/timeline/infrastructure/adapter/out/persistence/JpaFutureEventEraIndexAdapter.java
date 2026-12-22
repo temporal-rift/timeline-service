@@ -122,7 +122,20 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     @Override
     public void saveWriting(UUID gameId, int eraNumber, Writing writing) {
-        objectives.saveWriting(gameId, eraNumber, mapper.writeValueAsString(writing));
+        int count = objectives.saveWriting(gameId, eraNumber, mapper.writeValueAsString(writing));
+        if (count != 1) {
+            throw new IllegalStateException("Cannot update writing outside an open era");
+        }
+    }
+
+    @Override
+    public Optional<Reservation> reservation(UUID gameId, int eraNumber) {
+        return objectives.reservation(gameId, eraNumber).map(json -> mapper.readValue(json, Reservation.class));
+    }
+
+    @Override
+    public boolean reserve(UUID gameId, int eraNumber, Reservation reservation) {
+        return objectives.reserve(gameId, eraNumber, mapper.writeValueAsString(reservation)) == 1;
     }
 
     @Override

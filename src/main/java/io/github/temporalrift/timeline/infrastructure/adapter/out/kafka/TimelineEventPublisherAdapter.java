@@ -25,6 +25,7 @@ import io.github.temporalrift.timeline.domain.event.ChainReAnchoredEvent;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.event.ForesightReservationChanged;
 import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.OutcomeApplied;
@@ -85,6 +86,7 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
             case WeaverConnectionStatePublished connections ->
                 publish("WeaverConnectionStatePublished", mapper.toWire(connections), event);
             case ForesightWritingStateChanged e -> publish("ForesightWritingStateChanged", mapper.toWire(e), event);
+            case ForesightReservationChanged e -> publish("ForesightReservationChanged", mapper.toWire(e), event);
             case MimicCopyResolved e -> publish("MimicCopyResolved", mapper.toWire(e), event);
             case ChainLinkThreadedEvent e -> publish("ChainLinkThreaded", mapper.toWire(e), event);
             case ChainLinkAddedEvent e -> publish("ChainLinkAdded", mapper.toWire(e), event);

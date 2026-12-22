@@ -31,6 +31,9 @@ class ObjectiveEraEntity {
     @Column(name = "writing")
     private String writing;
 
+    @Column(name = "reservation")
+    private String reservation;
+
     @Column(name = "settlement")
     private String settlement;
 }
