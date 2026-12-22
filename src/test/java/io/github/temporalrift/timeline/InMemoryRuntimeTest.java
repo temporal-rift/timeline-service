@@ -13,6 +13,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
@@ -216,6 +217,79 @@ class InMemoryRuntimeTest {
                     .isEqualTo(50);
             await().atMost(Duration.ofSeconds(30))
                     .untilAsserted(() -> assertThat(eventTypes(game)).containsExactly("RoundResolutionSettled"));
+        }
+    }
+
+    @Test
+    void objectiveWritingSurvivesReorderedRoundsAndRestoresHighBeforeDraw() {
+        try (var host = InMemoryTimelineHost.start(published::add).configureExecution()) {
+            var game = UUID.randomUUID();
+            var actor = UUID.randomUUID();
+            var event = UUID.randomUUID();
+            var x = UUID.randomUUID();
+            var delivery = host.delivery();
+            delivery.accept(GameEventRecords.envelope(
+                    game,
+                    "GameStarted",
+                    UUID.randomUUID(),
+                    Map.of(
+                            "gameId",
+                            game,
+                            "lobbyId",
+                            UUID.randomUUID(),
+                            "players",
+                            List.of(Map.of("playerId", actor, "playerName", "actor")),
+                            "totalFactions",
+                            1,
+                            "deckSize",
+                            30,
+                            "objectiveMarkRules",
+                            Map.of("maxEras", 5, "maxMarksPerEra", 1))));
+            delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, List.of(actor)));
+            delivery.accept(GameEventRecords.threeOutcomeEventDrawn(
+                    game, UUID.randomUUID(), 1, event, x, 65, UUID.randomUUID(), 20, UUID.randomUUID(), 15));
+            var index = host.bean(FutureEventEraIndexPort.class);
+            var opening = index.opening(game, 1).orElseThrow();
+            var write = Map.of(
+                    "specialAction",
+                    "FORESIGHT",
+                    "foresightMode",
+                    "WRITE_AND_PREVIEW",
+                    "targetEventId",
+                    event,
+                    "targetOutcomeId",
+                    x);
+            var defend = Map.of("specialAction", "FULFILLMENT", "targetEventId", event, "targetOutcomeId", x);
+            var suppress = Map.of(
+                    "cardType",
+                    "SUPPRESS",
+                    "grade",
+                    "I",
+                    "cardInstanceId",
+                    UUID.randomUUID(),
+                    "targetEventId",
+                    event,
+                    "targetOutcomeId",
+                    x);
+            delivery.accept(request(game, 2, List.of(Map.of("playerId", actor, "special", defend)), List.of()));
+            delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 2));
+            delivery.accept(request(game, 1, List.of(Map.of("playerId", actor, "special", write)), List.of()));
+            delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 1));
+            assertThat(index.writing(game, 1).orElseThrow().highMinimum()).isEqualTo(61);
+            delivery.accept(request(game, 3, List.of(Map.of("playerId", actor, "card", suppress)), List.of()));
+            delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 3));
+            assertThat(index.writing(game, 1).orElseThrow().highMinimum()).isNull();
+            var board = host.bean(FutureEventRepository.class).findById(event);
+            assertThat(board.outcomes().getFirst().probability()).isEqualTo(61);
+            delivery.accept(GameEventRecords.resolutionStarted(game, UUID.randomUUID(), 1));
+            delivery.accept(GameEventRecords.resolutionStarted(game, UUID.randomUUID(), 1));
+            assertThat(index.settlement(game, 1).orElseThrow().terminalResolutions())
+                    .hasSize(1);
+            assertThat(index.opening(game, 1)).contains(opening);
+            await().atMost(Duration.ofSeconds(30))
+                    .untilAsserted(() -> assertThat(eventTypes(game))
+                            .containsOnlyOnce(
+                                    "EraOpeningPublished", "ForesightWritingStateChanged", "EraResolutionCompleted"));
         }
     }
 

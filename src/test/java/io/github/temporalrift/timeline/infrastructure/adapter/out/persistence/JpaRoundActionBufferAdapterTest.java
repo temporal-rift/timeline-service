@@ -97,6 +97,24 @@ class JpaRoundActionBufferAdapterTest {
     JdbcClient jdbc;
 
     @Test
+    void controlledAbortRepairsReadyInputWithoutDiscardingTheClose() throws IOException {
+        var key = new Coordinate(UUID.randomUUID(), 1, 2);
+        var plan = new FrozenRound(List.of(scanAction(List.of(UUID.randomUUID()))), Set.of());
+        handoffs.save(key, handoffs.lock(key).close().receive(plan));
+        var revision = jdbc.sql("SELECT CAST(xmin AS text) FROM round_handoff WHERE game_id=?")
+                .param(key.gameId())
+                .query(String.class)
+                .single();
+        assertThat(abortPlan(key, "stale")).isZero();
+        assertThat(abortPlan(key, revision)).isOne();
+        assertThat(handoffs.lock(key)).isEqualTo(Handoff.EMPTY.close());
+        assertThat(handoffs.lock(key)
+                        .receive(new FrozenRound(List.of(), Set.of()))
+                        .ready())
+                .isTrue();
+    }
+
+    @Test
     void controlledAbortPreservesResolutionAndCannotChangeSettledRounds() throws IOException {
         var key = new Coordinate(UUID.randomUUID(), 1, 3);
         var plan = new FrozenRound(List.of(scanAction(List.of(UUID.randomUUID()))), Set.of());

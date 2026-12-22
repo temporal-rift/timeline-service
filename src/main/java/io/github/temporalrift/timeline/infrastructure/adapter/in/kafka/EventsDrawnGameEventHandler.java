@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.CarryOverState;
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnFutureEvent;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnPayload;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPayload;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
@@ -172,30 +173,7 @@ class EventsDrawnGameEventHandler {
             if (!revealed.add(id)) {
                 throw new IllegalArgumentException("Repeated reveal");
             }
-            if (event.carryOverState() == CarryOverState.FRESH) {
-                if (previous.stream().anyMatch(result -> result.eventId().equals(id))) {
-                    throw new IllegalArgumentException("Previous instance marked fresh");
-                }
-                var outcomes = event.outcomes().stream()
-                        .map(o -> new Outcome(o.outcomeId(), o.description(), o.initialProbability()))
-                        .toList();
-                futureEvents.append(id, new FutureEventDrafted(id, outcomes));
-            } else {
-                if (!carried.isEmpty()
-                        || previous.stream()
-                                .noneMatch(result -> result.eventId().equals(id)
-                                        && result.terminalState()
-                                                .name()
-                                                .equals(event.carryOverState().name()))) {
-                    throw new IllegalArgumentException("Invalid carry selection");
-                }
-                carried.add(id);
-                var existing = futureEvents.findById(id);
-                if (existing.resolved()) {
-                    throw new IllegalArgumentException("Resolved event cannot carry");
-                }
-                futureEvents.append(id, existing.clearEraState());
-            }
+            restoreOrDraft(event, previous, carried);
             eraIndex.add(id, gameId, era, revealed.size() - 1);
         }
         applyPendingCascades(gameId, era, carried);
@@ -211,6 +189,34 @@ class EventsDrawnGameEventHandler {
         }
         publisher.publish(TimelineEventEnvelope.create(
                 gameId, "Era", gameId, TimelineEventEnvelope.SCHEMA_VERSION_V1, opening, clock));
+    }
+
+    private void restoreOrDraft(EventsDrawnFutureEvent event, List<TerminalResolution> previous, Set<UUID> carried) {
+        var id = event.eventId();
+        if (event.carryOverState() == CarryOverState.FRESH) {
+            if (previous.stream().anyMatch(result -> result.eventId().equals(id))) {
+                throw new IllegalArgumentException("Previous instance marked fresh");
+            }
+            var outcomes = event.outcomes().stream()
+                    .map(o -> new Outcome(o.outcomeId(), o.description(), o.initialProbability()))
+                    .toList();
+            futureEvents.append(id, new FutureEventDrafted(id, outcomes));
+            return;
+        }
+        if (!carried.isEmpty()
+                || previous.stream()
+                        .noneMatch(result -> result.eventId().equals(id)
+                                && result.terminalState()
+                                        .name()
+                                        .equals(event.carryOverState().name()))) {
+            throw new IllegalArgumentException("Invalid carry selection");
+        }
+        carried.add(id);
+        var existing = futureEvents.findById(id);
+        if (existing.resolved()) {
+            throw new IllegalArgumentException("Resolved event cannot carry");
+        }
+        futureEvents.append(id, existing.clearEraState());
     }
 
     private void applyCarriedErasure(UUID gameId, int eraNumber, UUID eventId, List<CascadeCarryForward> pendings) {

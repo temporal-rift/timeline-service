@@ -405,6 +405,14 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
 
     @Override
     @Transactional
+    public boolean protectsPending(UUID gameId, int eraNumber, UUID eventId, UUID outcomeId) {
+        return sagas.findOpenByGame(gameId).stream()
+                .filter(saga -> isProtectionArmed(saga, eraNumber))
+                .anyMatch(saga -> matchesPendingLink(chains.findById(saga.chainId()), eraNumber, eventId, outcomeId));
+    }
+
+    @Override
+    @Transactional
     public boolean blockAnnihilate(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId) {
         if (eraIndex.objectiveEras(gameId) == 0 && tapestryRules.protection() != TapestryProtection.BLOCKS_ERASURE) {
             return false;

@@ -113,19 +113,17 @@ class FrozenRoundKafkaConsumer {
                     slotId(player, Slot.CARD)));
         }
         if (special != null) {
-            boolean writes = special.foresightMode() == null
-                    || special.foresightMode() == GeneratedChannelContract.ForesightMode.WRITE
-                    || special.foresightMode() == GeneratedChannelContract.ForesightMode.WRITE_AND_PREVIEW;
+            validateForesight(special);
             actions.add(new BufferedAction(
                     ActionKind.SPECIAL_ACTION_PLAYED,
                     null,
                     special.specialAction().name(),
                     player,
                     null,
-                    writes ? special.targetEventId() : null,
+                    special.targetEventId(),
                     null,
                     null,
-                    writes ? special.targetOutcomeId() : null,
+                    special.targetOutcomeId(),
                     special.targetPlayerId(),
                     null,
                     null,
@@ -146,6 +144,25 @@ class FrozenRoundKafkaConsumer {
                     null,
                     null,
                     slotId(player, Slot.SPECIAL)));
+        }
+    }
+
+    private static void validateForesight(GeneratedChannelContract.RoundPlanSpecial special) {
+        var mode = special.foresightMode();
+        if (mode == null && special.reservation() == null) {
+            return;
+        }
+        if (special.specialAction() != GeneratedChannelContract.SpecialAction.FORESIGHT
+                || mode == null
+                || mode == GeneratedChannelContract.ForesightMode.UNKNOWN) {
+            throw new IllegalArgumentException("Invalid Foresight intent");
+        }
+        boolean writes = mode == GeneratedChannelContract.ForesightMode.WRITE
+                || mode == GeneratedChannelContract.ForesightMode.WRITE_AND_PREVIEW;
+        if (writes != (special.targetEventId() != null)
+                || writes != (special.targetOutcomeId() != null)
+                || (mode == GeneratedChannelContract.ForesightMode.RESERVE) != (special.reservation() != null)) {
+            throw new IllegalArgumentException("Invalid Foresight coordinates");
         }
     }
 

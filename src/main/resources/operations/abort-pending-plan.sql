@@ -6,5 +6,4 @@ SET state = CAST(jsonb_set(CAST(state AS jsonb), '{input}', 'null'::jsonb) AS te
 WHERE game_id = :gameId AND era_number = :era AND round_number = :round
   AND CAST(xmin AS text) = :revision
   AND CAST(state AS jsonb) ->> 'settled' = 'false'
-  AND CAST(state AS jsonb) ->> 'closed' = 'false'
   AND jsonb_typeof(CAST(state AS jsonb) -> 'input') = 'object'

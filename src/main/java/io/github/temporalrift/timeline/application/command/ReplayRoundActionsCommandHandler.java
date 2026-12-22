@@ -30,6 +30,7 @@ import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCas
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
+import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged;
 import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged.State;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
@@ -302,26 +303,35 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var gameId = coordinate.gameId();
         var opening =
                 eraIndex.opening(gameId, era).orElseThrow(() -> new IllegalStateException("Missing objective opening"));
-        var active = opening.events().stream().map(event -> event.eventId()).collect(Collectors.toSet());
+        var active = opening.events().stream()
+                .map(EraOpeningPublished.Event::eventId)
+                .collect(Collectors.toSet());
         if (era > maxEras || round < 1 || round > FINAL_ROUND) {
             throw new IllegalArgumentException("Invalid objective round");
         }
-        var stalledBy = input.actions().stream()
-                .filter(a -> isCardType(a, CARD_TYPE_STALL))
-                .map(BufferedAction::playerId)
-                .collect(Collectors.toSet());
-        if (!stalledBy.isEmpty() && (round == FINAL_ROUND || era == maxEras)) {
-            throw new IllegalArgumentException("Stall outside early window");
-        }
+        validateDenialWindow(input, round, era == maxEras);
         for (var action : input.actions()) {
             if ((action.targetEventId() != null && !active.contains(action.targetEventId()))
                     || !active.containsAll(action.targetEventIds())) {
                 throw new IllegalArgumentException("Target outside the active era");
             }
+        }
+    }
+
+    private static void validateDenialWindow(FrozenRound input, int round, boolean finalEra) {
+        var stalledBy = input.actions().stream()
+                .filter(a -> isCardType(a, CARD_TYPE_STALL))
+                .map(BufferedAction::playerId)
+                .collect(Collectors.toSet());
+        if (!stalledBy.isEmpty() && (round == FINAL_ROUND || finalEra)) {
+            throw new IllegalArgumentException("Stall outside early window");
+        }
+        for (var action : input.actions()) {
+
             if (isSpecial(action, SPECIAL_ACTION_ANNIHILATE) && (round != 2 || stalledBy.contains(action.playerId()))) {
                 throw new IllegalArgumentException("Invalid Annihilate plan");
             }
-            if (era == maxEras && isSpecial(action, SPECIAL_ACTION_CASCADE)) {
+            if (finalEra && isSpecial(action, SPECIAL_ACTION_CASCADE)) {
                 throw new IllegalArgumentException("Final era has no carry");
             }
         }
@@ -717,6 +727,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var live = sorted.stream()
                 .filter(a -> isSpecial(a, SPECIAL_ACTION_ANNIHILATE) && !cancelled.contains(a.envelopeEventId()))
                 .toList();
+        var protectedAttempts = events.mode == ReplayMode.OBJECTIVE
+                ? feasibleProtection(gameId, eraNumber, live, events)
+                : Set.<BufferedAction>of();
         // Read before any of this round's Annihilates apply, so neither value depends on submission order.
         var resolutions = new LinkedHashMap<BufferedAction, AnnihilationResolved>();
         for (var a : live) {
@@ -733,10 +746,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                                         events.mode == ReplayMode.OBJECTIVE,
                                         futureEvent.isEligible(a.targetOutcomeId())
                                                 && (events.mode != ReplayMode.OBJECTIVE
-                                                        || futureEvent.canAnnihilate(
-                                                                a.targetOutcomeId(),
-                                                                rules.probabilityFloor(),
-                                                                rules.probabilityCeiling()))
+                                                        || protectedAttempts.contains(a))
                                                 && weaverChainSaga.blockAnnihilate(
                                                         gameId, eraNumber, a.targetEventId(), a.targetOutcomeId()))));
             }
@@ -761,6 +771,44 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                         TimelineEventEnvelope.SCHEMA_VERSION_V1,
                         resolution,
                         clock)));
+    }
+
+    private Set<BufferedAction> feasibleProtection(UUID game, int era, List<BufferedAction> live, ReplayEvents events) {
+        var guarded = new LinkedHashSet<BufferedAction>();
+        var grouped = live.stream()
+                .filter(a -> a.targetOutcomeId() != null && a.targetEventId() != null)
+                .collect(Collectors.groupingBy(BufferedAction::targetEventId));
+        grouped.forEach((id, attempts) ->
+                events.find(id).ifPresent(event -> guarded.addAll(protectedAttempts(game, era, event, attempts))));
+        return guarded;
+    }
+
+    private Set<BufferedAction> protectedAttempts(
+            UUID game, int era, FutureEvent event, List<BufferedAction> attempts) {
+        var remaining = new HashSet<UUID>();
+        var candidates = new LinkedHashMap<UUID, BufferedAction>();
+        for (var action : attempts) {
+            var target = action.targetOutcomeId();
+            if (!event.isEligible(target)) {
+                continue;
+            }
+            if (!candidates.containsKey(target)
+                    && event.canAnnihilate(target, rules.probabilityFloor(), rules.probabilityCeiling())
+                    && weaverChainSaga.protectsPending(game, era, event.id(), target)) {
+                candidates.put(target, action);
+            } else {
+                remaining.add(target);
+            }
+        }
+        if (!remaining.isEmpty()
+                && !event.canAnnihilate(
+                        remaining,
+                        rules.probabilityFloor(),
+                        rules.probabilityCeiling(),
+                        ErasureRedistribution.proportional())) {
+            return Set.of();
+        }
+        return Set.copyOf(candidates.values());
     }
 
     private static AnnihilationResolved snapshotAnnihilation(
@@ -865,13 +913,12 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 continue;
             }
             if (a.targetEventId() != null && a.targetOutcomeId() != null) {
-                if (events.mode == ReplayMode.OBJECTIVE
-                        && events.find(a.targetEventId())
+                if (events.mode != ReplayMode.OBJECTIVE
+                        || events.find(a.targetEventId())
                                 .filter(event -> event.isAnnihilated(a.targetOutcomeId()))
-                                .isEmpty()) {
-                    continue;
+                                .isPresent()) {
+                    cascadeCarryForward.arm(gameId, eraNumber, a.playerId(), a.targetEventId(), a.targetOutcomeId());
                 }
-                cascadeCarryForward.arm(gameId, eraNumber, a.playerId(), a.targetEventId(), a.targetOutcomeId());
             } else {
                 publishCascadeMissingCoordinate(gameId, eraNumber, a);
             }

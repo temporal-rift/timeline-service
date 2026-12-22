@@ -230,6 +230,44 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
+    void infeasibleCombinedRemovalDoesNotSpendTheGuard() {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var z = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 34), outcome(y, 33), outcome(z, 33));
+        var key = objectiveSecondRound(event);
+        given(weaverChainSaga.protectsPending(eq(GAME_ID), eq(ERA_NUMBER), eq(id), any(UUID.class)))
+                .willAnswer(invocation -> x.equals(invocation.getArgument(3)));
+        var actions = List.of(
+                specialAction("ANNIHILATE", id, x),
+                specialAction("ANNIHILATE", id, y),
+                specialAction("ANNIHILATE", id, z));
+        handler.receive(key, new FrozenRound(actions, Set.of()));
+        then(weaverChainSaga).should(never()).blockAnnihilate(GAME_ID, ERA_NUMBER, id, x);
+        assertThat(event.annihilatedOutcomeIds()).isEmpty();
+        then(publisher).should(times(3)).publish(argThat(message -> message.payload() instanceof SpecialRejectedEvent));
+    }
+
+    @Test
+    void feasibleCombinedRemovalConsumesOnlyOneGuard() {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(y, 30), outcome(UUID.randomUUID(), 20));
+        var key = objectiveSecondRound(event);
+        given(weaverChainSaga.protectsPending(eq(GAME_ID), eq(ERA_NUMBER), eq(id), any(UUID.class)))
+                .willAnswer(invocation -> x.equals(invocation.getArgument(3)));
+        given(weaverChainSaga.blockAnnihilate(GAME_ID, ERA_NUMBER, id, x)).willReturn(true);
+        handler.receive(
+                key,
+                new FrozenRound(
+                        List.of(specialAction("ANNIHILATE", id, x), specialAction("ANNIHILATE", id, y)), Set.of()));
+        assertThat(event.annihilatedOutcomeIds()).containsExactly(y);
+        then(weaverChainSaga).should().blockAnnihilate(GAME_ID, ERA_NUMBER, id, x);
+    }
+
+    @Test
     void infeasibleObjectiveErasureNeverConsultsProtection() {
         var id = UUID.randomUUID();
         var x = UUID.randomUUID();
@@ -270,6 +308,43 @@ class ReplayRoundActionsCommandHandlerTest {
         assertThatThrownBy(() -> handler.receive(key, input)).isInstanceOf(IllegalArgumentException.class);
         then(publisher).shouldHaveNoInteractions();
         then(handoffs).should(never()).save(any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1,1,ANNIHILATE", "2,3,ANNIHILATE", "1,3,STALL", "5,2,STALL", "5,1,CASCADE", "1,1,FOREIGN"})
+    void refusesInvalidFrozenTargetsAndWindows(int era, int round, String kind) {
+        var key = new Coordinate(GAME_ID, era, round);
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, era))
+                .willReturn(Optional.of(
+                        new EraOpeningPublished(GAME_ID, era, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        var action = switch (kind) {
+            case "STALL" -> cardPlayed("STALL", id, null, null);
+            case "FOREIGN" -> cardPlayed("PUSH", UUID.randomUUID(), null, x);
+            default -> specialAction(kind, id, x);
+        };
+        var input = new FrozenRound(List.of(action), Set.of());
+        assertThatThrownBy(() -> handler.receive(key, input)).isInstanceOf(IllegalArgumentException.class);
+        then(futureEvents).shouldHaveNoInteractions();
+        then(handoffs).should(never()).save(any(), any());
+    }
+
+    @Test
+    void objectiveCascadeOnlyArmsAnEarlierErasure() {
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var event = drafted(id, outcome(x, 50), outcome(y, 30), outcome(UUID.randomUUID(), 20));
+        event.annihilateOutcome(x, 0, 90);
+        var key = objectiveSecondRound(event);
+        var valid = specialAction("CASCADE", id, x);
+        handler.receive(key, new FrozenRound(List.of(valid, specialAction("CASCADE", id, y)), Set.of()));
+        then(cascadeCarryForward).should().arm(GAME_ID, ERA_NUMBER, valid.playerId(), id, x);
+        then(cascadeCarryForward).shouldHaveNoMoreInteractions();
     }
 
     private Coordinate objectiveSecondRound(FutureEvent event) {
