@@ -20,6 +20,7 @@ import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Link;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
@@ -37,6 +38,36 @@ class JpaFutureEventEraIndexAdapterTest {
 
     @Autowired
     FutureEventEraIndexPort eraIndex;
+
+    @Test
+    void consumedTapestrySurvivesReload() {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var outcome = UUID.randomUUID();
+        var opening = new EraOpeningPublished(
+                game,
+                3,
+                List.of(new EraOpeningPublished.Event(
+                        event,
+                        List.of(
+                                new EraOpeningPublished.Branch(outcome, 60, true),
+                                new EraOpeningPublished.Branch(UUID.randomUUID(), 40, true)))));
+        eraIndex.pinObjectiveRules(game, 5);
+        assertThat(eraIndex.open(opening)).isTrue();
+        var links = List.of(
+                new Link(UUID.randomUUID(), UUID.randomUUID(), 1), new Link(UUID.randomUUID(), UUID.randomUUID(), 2));
+        var lineage = new Lineage(player, links, links, List.of(Theme.SURVIVAL, Theme.ANOMALY));
+        var cards = Map.of(event, new Print(Theme.SURVIVAL, List.of(Theme.POLITICS, Theme.CONFLICT)));
+        var spent = WeaverConnections.open(lineage, opening, cards)
+                .thread(player, new Target(event, outcome), false, true)
+                .arm(player)
+                .disarm();
+        eraIndex.saveConnections(game, 3, spent);
+        var restored = eraIndex.connections(game, 3).orElseThrow();
+        assertThat(restored.tapestrySpent()).isTrue();
+        assertThat(restored.arm(player).protects(event, outcome)).isFalse();
+    }
 
     @Test
     void objectiveOpeningIsImmutableAcrossDeliveriesAndPrivateStateChanges() {

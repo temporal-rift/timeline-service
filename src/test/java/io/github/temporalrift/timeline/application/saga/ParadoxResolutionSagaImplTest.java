@@ -1546,7 +1546,7 @@ class ParadoxResolutionSagaImplTest {
         given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
         given(eraIndex.connections(GAME_ID, ERA_NUMBER))
                 .willReturn(Optional.of(new WeaverConnections(
-                        WeaverConnections.Lineage.EMPTY, Map.of(), List.of(), null, false, null)));
+                        WeaverConnections.Lineage.EMPTY, Map.of(), List.of(), null, false, false, null)));
         return ParadoxResolutionPhase.withKnownRoster(
                 UUID.randomUUID(),
                 GAME_ID,

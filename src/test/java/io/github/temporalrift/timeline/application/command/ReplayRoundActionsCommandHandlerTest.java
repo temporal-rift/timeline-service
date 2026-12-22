@@ -275,7 +275,9 @@ class ReplayRoundActionsCommandHandlerTest {
                 .saveConnections(
                         eq(GAME_ID),
                         eq(ERA_NUMBER),
-                        argThat(c -> !c.guarded() && c.pending().outcomeId().equals(x)));
+                        argThat(c -> c.tapestrySpent()
+                                && !c.guarded()
+                                && c.pending().outcomeId().equals(x)));
     }
 
     @Test
@@ -410,13 +412,41 @@ class ReplayRoundActionsCommandHandlerTest {
                         && fact.reason().equals("NO_PENDING_LINK")));
     }
 
+    @Test
+    void rejectsAnotherTapestryAfterRoundTwoConsumedTheGuard() {
+        var actor = UUID.randomUUID();
+        var id = UUID.randomUUID();
+        var x = UUID.randomUUID();
+        var second = objectiveSecondRound(
+                drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20)));
+        pending(actor, id, x, true);
+        handler.receive(second, new FrozenRound(List.of(specialAction("ANNIHILATE", id, x)), Set.of()));
+        var saved = ArgumentCaptor.forClass(WeaverConnections.class);
+        then(eraIndex).should().saveConnections(eq(GAME_ID), eq(ERA_NUMBER), saved.capture());
+        assertThat(saved.getValue().tapestrySpent()).isTrue();
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER)).willReturn(Optional.of(saved.getValue()));
+        var third = new Coordinate(GAME_ID, ERA_NUMBER, 3);
+        given(handoffs.lock(second)).willReturn(Handoff.PROCESSED);
+        given(handoffs.lock(third)).willReturn(Handoff.EMPTY.close());
+        handler.receive(third, new FrozenRound(List.of(specialActionBy(actor, "TAPESTRY", null, null)), Set.of()));
+        then(publisher)
+                .should()
+                .publish(argThat(message -> message.payload() instanceof SpecialRejectedEvent fact
+                        && fact.playerId().equals(actor)
+                        && fact.specialAction().equals("TAPESTRY")
+                        && fact.reason().equals("ALREADY_USED_THIS_ERA")));
+        then(eraIndex)
+                .should(never())
+                .saveConnections(eq(GAME_ID), eq(ERA_NUMBER), argThat(WeaverConnections::guarded));
+    }
+
     private void pending(UUID weaver, UUID id, UUID x, boolean guard) {
         var links = List.of(
                 new Link(UUID.randomUUID(), UUID.randomUUID(), 1), new Link(UUID.randomUUID(), UUID.randomUUID(), 2));
         var lineage = new Lineage(weaver, links, links, List.of(Theme.POLITICS, Theme.SURVIVAL));
         given(eraIndex.connections(GAME_ID, ERA_NUMBER))
                 .willReturn(Optional.of(
-                        new WeaverConnections(lineage, Map.of(), List.of(id), new Target(id, x), guard, null)));
+                        new WeaverConnections(lineage, Map.of(), List.of(id), new Target(id, x), guard, false, null)));
     }
 
     @ParameterizedTest
@@ -431,7 +461,8 @@ class ReplayRoundActionsCommandHandlerTest {
             var links = List.of(new Link(UUID.randomUUID(), UUID.randomUUID(), 1));
             var lineage = new Lineage(actor, links, links, List.of(Theme.POLITICS, Theme.SURVIVAL));
             given(eraIndex.connections(GAME_ID, ERA_NUMBER))
-                    .willReturn(Optional.of(new WeaverConnections(lineage, Map.of(), List.of(id), null, false, null)));
+                    .willReturn(Optional.of(
+                            new WeaverConnections(lineage, Map.of(), List.of(id), null, false, false, null)));
             given(rules.objectiveMarkThreadShift()).willReturn(5);
         }
         given(rules.pushShift(CardGrade.I)).willReturn(10);
@@ -461,7 +492,8 @@ class ReplayRoundActionsCommandHandlerTest {
                 .willReturn(Optional.of(new EraOpeningPublished(
                         GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
         given(eraIndex.connections(GAME_ID, ERA_NUMBER))
-                .willReturn(Optional.of(new WeaverConnections(lineage, Map.of(), List.of(id), null, false, null)));
+                .willReturn(
+                        Optional.of(new WeaverConnections(lineage, Map.of(), List.of(id), null, false, false, null)));
         given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
         given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 2))).willReturn(Handoff.EMPTY);
         given(futureEvents.findById(id)).willReturn(event);
@@ -482,7 +514,8 @@ class ReplayRoundActionsCommandHandlerTest {
     private Coordinate objectiveSecondRound(FutureEvent event) {
         lenient()
                 .when(eraIndex.connections(GAME_ID, ERA_NUMBER))
-                .thenReturn(Optional.of(new WeaverConnections(Lineage.EMPTY, Map.of(), List.of(), null, false, null)));
+                .thenReturn(Optional.of(
+                        new WeaverConnections(Lineage.EMPTY, Map.of(), List.of(), null, false, false, null)));
         var key = new Coordinate(GAME_ID, ERA_NUMBER, 2);
         given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
         given(eraIndex.opening(GAME_ID, ERA_NUMBER))

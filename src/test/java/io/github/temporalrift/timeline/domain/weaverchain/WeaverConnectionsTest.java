@@ -60,6 +60,30 @@ class WeaverConnectionsTest {
     }
 
     @Test
+    void spentTapestryRemainsUnavailableUntilNextOpening() {
+        var links = List.of(anchor, new Link(vote, y, 2));
+        var lineage = new Lineage(player, links, links, prior.successors());
+        var armed = open(lineage, carried, other)
+                .thread(player, carried, false, true)
+                .arm(player);
+        assertThat(armed.protects(ship, x)).isTrue();
+        assertThat(armed.arm(player)).isSameAs(armed);
+        var spent = armed.disarm();
+        assertThat(spent.arm(player)).isSameAs(spent);
+        assertThat(spent.protects(ship, x)).isFalse();
+        assertThat(spent.move(player, other).arm(player).guarded()).isFalse();
+        assertThat(spent.invalidate(carried)
+                        .thread(player, other, false, true)
+                        .arm(player)
+                        .guarded())
+                .isFalse();
+        var closed = spent.settle(3, null, false).state();
+        assertThat(closed.tapestrySpent()).isTrue();
+        var next = open(closed.lineage(), carried).thread(player, carried, false, true);
+        assertThat(next.arm(player).protects(ship, x)).isTrue();
+    }
+
+    @Test
     void hiddenUntilFirstLiveCommitmentAndClearAfterFailure() {
         var state = open(Lineage.EMPTY, carried);
         assertThat(state.snapshot(game, 2)).isEmpty();

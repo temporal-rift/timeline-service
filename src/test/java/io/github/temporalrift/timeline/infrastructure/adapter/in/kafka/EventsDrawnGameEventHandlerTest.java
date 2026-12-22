@@ -158,6 +158,7 @@ class EventsDrawnGameEventHandlerTest {
                         List.of(),
                         null,
                         false,
+                        false,
                         null)));
         given(eraIndex.settlement(game, 1))
                 .willReturn(Optional.of(new EraResolutionCompleted(

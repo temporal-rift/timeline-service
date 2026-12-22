@@ -1402,6 +1402,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         private WeaverConnections connections;
 
         private void armTapestry(Coordinate round, BufferedAction action) {
+            if (connections.tapestryUsed()) {
+                rejectConnection(round, action, "ALREADY_USED_THIS_ERA");
+                return;
+            }
             connections = connections.arm(action.playerId());
             if (!connections.guarded()) {
                 rejectConnection(round, action, connections.pending() == null ? "NO_PENDING_LINK" : "CHAIN_TOO_SHORT");

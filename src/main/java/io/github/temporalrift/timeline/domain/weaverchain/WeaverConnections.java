@@ -22,6 +22,7 @@ public record WeaverConnections(
         List<UUID> matches,
         Target pending,
         boolean guarded,
+        boolean tapestrySpent,
         ObjectiveEvaluation failure) {
     public record Print(Theme theme, List<Theme> successors) {
         public Print {
@@ -56,6 +57,9 @@ public record WeaverConnections(
     }
 
     public WeaverConnections {
+        if (guarded && (tapestrySpent || pending == null)) {
+            throw new IllegalArgumentException("Only an unspent Tapestry can guard a pending link");
+        }
         cards = Map.copyOf(cards);
         matches = List.copyOf(matches);
     }
@@ -67,7 +71,8 @@ public record WeaverConnections(
                 .filter(prior::available)
                 .filter(id -> prior.successors().contains(cards.get(id).theme()))
                 .toList();
-        return new WeaverConnections(prior.active().isEmpty() ? Lineage.EMPTY : prior, cards, ids, null, false, null);
+        return new WeaverConnections(
+                prior.active().isEmpty() ? Lineage.EMPTY : prior, cards, ids, null, false, false, null);
     }
 
     public Optional<WeaverConnectionStatePublished> snapshot(UUID game, int era) {
@@ -96,10 +101,11 @@ public record WeaverConnections(
                     matches,
                     null,
                     false,
+                    tapestrySpent,
                     evaluation(player, target, cancelled ? Reason.CANCELLED : Reason.TARGET_REMOVED));
         }
         var owner = lineage.playerId() == null ? new Lineage(player, List.of(), List.of(), List.of()) : lineage;
-        return new WeaverConnections(owner, cards, matches, target, false, null);
+        return new WeaverConnections(owner, cards, matches, target, false, tapestrySpent, null);
     }
 
     private boolean owns(UUID player) {
@@ -110,14 +116,21 @@ public record WeaverConnections(
         if (pending == null || !owns(player) || !lineage.available(target.eventId())) {
             return this;
         }
-        return new WeaverConnections(lineage, cards, matches, target, false, null);
+        return new WeaverConnections(lineage, cards, matches, target, false, tapestryUsed(), null);
+    }
+
+    public boolean tapestryUsed() {
+        return guarded || tapestrySpent;
     }
 
     public WeaverConnections arm(UUID player) {
-        if (pending == null || !owns(player) || lineage.active().size() < 2) {
+        if (tapestryUsed()
+                || pending == null
+                || !owns(player)
+                || lineage.active().size() < 2) {
             return this;
         }
-        return new WeaverConnections(lineage, cards, matches, pending, true, null);
+        return new WeaverConnections(lineage, cards, matches, pending, true, false, null);
     }
 
     public boolean protects(UUID event, UUID outcome) {
@@ -125,7 +138,7 @@ public record WeaverConnections(
     }
 
     public WeaverConnections disarm() {
-        return new WeaverConnections(lineage, cards, matches, pending, false, failure);
+        return guarded ? new WeaverConnections(lineage, cards, matches, pending, false, true, failure) : this;
     }
 
     public WeaverConnections invalidate(Target erased) {
@@ -133,7 +146,13 @@ public record WeaverConnections(
             return this;
         }
         return new WeaverConnections(
-                lineage, cards, matches, null, false, evaluation(lineage.playerId(), pending, Reason.TARGET_REMOVED));
+                lineage,
+                cards,
+                matches,
+                null,
+                false,
+                tapestryUsed(),
+                evaluation(lineage.playerId(), pending, Reason.TARGET_REMOVED));
     }
 
     public record Settlement(WeaverConnections state, List<ObjectiveEvaluation> evaluations) {}
@@ -148,7 +167,7 @@ public record WeaverConnections(
             var id = pending.eventId();
             next = lineage.confirm(new Link(id, pending.outcomeId(), era), cards.get(id), matches.contains(id));
         }
-        var state = new WeaverConnections(next, cards, matches, null, false, null);
+        var state = new WeaverConnections(next, cards, matches, null, false, tapestryUsed(), null);
         return new Settlement(state, List.of(evaluation(lineage.playerId(), pending, reason)));
     }
 
