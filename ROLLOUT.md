@@ -8,8 +8,9 @@ Drain publications on the outgoing release. Verify zero unfinished outbox rows, 
 
 These steps apply to every game mode, including single-slot games. Before the first
 revisioned publication, stop new games and finish active games on the outgoing writer.
-Drain the relay and both consumer groups. Apply the additive migrations, then replace
-all Game and Read consumers. Verify partition ownership and stop every old Timeline
+Drain the relay and both consumer groups. Verify the baseline schemas include the
+receipt and revision columns before replacing all Game and Read consumers.
+Verify partition ownership and stop every old Timeline
 writer before the new writer accepts input. A missing receipt list means legacy
 scoring. An empty list certifies that the era has no scoring chain facts.
 
