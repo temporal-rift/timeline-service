@@ -50,6 +50,7 @@ import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
 import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
+import io.github.temporalrift.timeline.domain.weaverchain.ChainLink;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverPublicationState;
 
 /**
@@ -152,7 +153,7 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
     private PublicChainState snapshot(TimelineEventEnvelope<?> event, UUID chainId, int era, boolean scoring) {
         var state = publications.lock(event.gameId());
         var chain = chains.findById(chainId);
-        var confirmed = chain.links().stream().map(link -> link.eventId()).toList();
+        var confirmed = chain.links().stream().map(ChainLink::eventId).toList();
         var pending = chain.pendingLink();
         var view = new WeaverPublicationState.Snapshot(chainId, chain.status().name(), confirmed, pending);
         var next = state.advance(view, era, scoring ? event.eventId() : null);

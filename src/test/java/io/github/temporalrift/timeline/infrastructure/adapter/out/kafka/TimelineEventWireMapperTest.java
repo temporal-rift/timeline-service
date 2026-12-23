@@ -204,7 +204,7 @@ class TimelineEventWireMapperTest {
         var wire = mapper.toWire(event, state);
         var json = JsonMapper.builder().build();
         var bytes = json.writeValueAsBytes(wire);
-        assertThat(bytes.length).isLessThan(2048);
+        assertThat(bytes).hasSizeLessThan(2048);
         assertThat(json.readValue(bytes, wire.getClass())).isEqualTo(wire);
     }
 

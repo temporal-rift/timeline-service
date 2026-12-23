@@ -113,13 +113,26 @@ class WeaverChainSagaIT {
         assertThat(completed.get("chainId")).hasToString(chainId);
         assertThat(completed.get("playerId")).hasToString(weaver.toString());
         assertThat((List<?>) completed.get("links")).hasSize(3);
-        var snapshot = (Map<?, ?>) completed.get("chainState");
-        assertThat(snapshot).isEqualTo(added.getLast().get("chainState"));
-        assertThat(snapshot.get("confirmedEventIds"))
-                .isEqualTo(List.of(era2Event.toString(), era3Event.toString(), era4Event.toString()));
-        assertThat(snapshot.get("status")).isEqualTo("COMPLETED");
-        assertThat(snapshot.get("revision")).isEqualTo(6);
-        assertThat(snapshot.get("playerId")).isNull();
+        assertCompletedSnapshot(
+                completed, added.getLast(), List.of(era2Event.toString(), era3Event.toString(), era4Event.toString()));
+        assertFinalReceipts(gameId);
+    }
+
+    private static void assertCompletedSnapshot(
+            Map<String, Object> completed, Map<String, Object> last, List<String> ids) {
+        var snapshot = completed.get("chainState");
+        assertThat(snapshot).isEqualTo(last.get("chainState"));
+        Map<Object, Object> fields = new HashMap<>((Map<?, ?>) snapshot);
+        assertThat(fields)
+                .containsEntry("chainId", completed.get("chainId"))
+                .containsEntry("status", "COMPLETED")
+                .containsEntry("length", 3)
+                .containsEntry("confirmedEventIds", ids)
+                .containsEntry("revision", 6)
+                .doesNotContainKey("playerId");
+    }
+
+    private void assertFinalReceipts(UUID gameId) {
         var expected = messagesFor(gameId).stream()
                 .filter(m -> CHAIN_LINK_ADDED.equals(m.eventType()) || CHAIN_COMPLETED.equals(m.eventType()))
                 .filter(m -> Integer.valueOf(4).equals(m.payload().get("eraNumber")))
@@ -130,7 +143,7 @@ class WeaverChainSagaIT {
                 .untilAsserted(() -> assertThat(payloadsOf(messagesFor(gameId), "EraResolutionCompleted"))
                         .anySatisfy(payload -> {
                             assertThat(payload).containsEntry("eraNumber", 4);
-                            assertThat(payload.get("chainFactEventIds")).isEqualTo(expected);
+                            assertThat(payload).containsEntry("chainFactEventIds", expected);
                         }));
     }
 
