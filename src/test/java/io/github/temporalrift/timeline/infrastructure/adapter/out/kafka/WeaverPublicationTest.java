@@ -114,6 +114,17 @@ class WeaverPublicationTest {
     }
 
     @Test
+    void pendingEraAloneDoesNotChangeThePublishedRevision() {
+        given(chains.findById(id)).willReturn(chain);
+        given(chain.status()).willReturn(ChainStatus.ACTIVE);
+        given(chain.pendingLink()).willReturn(new ChainLink(event, outcome, 2), new ChainLink(event, outcome, 3));
+        send(new ChainLinkThreadedEvent(game, 2, id, actor, event, outcome));
+        var first = ((ChainLinkThreadedPayload) sent.getLast()).chainState();
+        send(new ChainLinkThreadedEvent(game, 3, id, actor, event, outcome));
+        assertThat(((ChainLinkThreadedPayload) sent.getLast()).chainState()).isEqualTo(first);
+    }
+
+    @Test
     void finalLinkAndCompletionShareStateButBothScore() {
         given(chains.findById(id)).willReturn(chain);
         given(chain.status()).willReturn(ChainStatus.COMPLETED);
@@ -131,8 +142,9 @@ class WeaverPublicationTest {
                         new ChainCompletedEvent.ChainLinkEntry(event, outcome, 2))));
         assertThat(((ChainCompletedPayload) sent.getLast()).chainState()).isEqualTo(snapshot);
         assertThat(snapshot.confirmedEventIds()).containsExactly(first.eventId(), event);
-        assertThat(close().chainFactEventIds()).containsExactly(added, completed);
-        assertThat(close().chainFactEventIds()).containsExactly(added, completed);
+        var manifest = close().chainFactEventIds();
+        assertThat(manifest).containsExactly(added, completed);
+        assertThat(close().chainFactEventIds()).isEqualTo(manifest);
     }
 
     @Test

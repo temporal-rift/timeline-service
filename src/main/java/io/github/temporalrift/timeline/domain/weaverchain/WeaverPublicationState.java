@@ -27,7 +27,8 @@ public record WeaverPublicationState(
 
     public record Connection(long revision, WeaverConnectionStatePublished value) {}
 
-    public record Snapshot(UUID chainId, String status, List<UUID> confirmed, ChainLink pending) {}
+    public record Snapshot(
+            UUID chainId, String status, List<UUID> confirmed, WeaverConnectionStatePublished.Target pending) {}
 
     public WeaverPublicationState connect(WeaverConnectionStatePublished value) {
         var before = connections.get(value.eraNumber());

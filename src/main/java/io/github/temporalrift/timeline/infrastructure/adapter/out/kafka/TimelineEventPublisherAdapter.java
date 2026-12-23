@@ -155,7 +155,13 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
         var chain = chains.findById(chainId);
         var confirmed = chain.links().stream().map(ChainLink::eventId).toList();
         var pending = chain.pendingLink();
-        var view = new WeaverPublicationState.Snapshot(chainId, chain.status().name(), confirmed, pending);
+        var view = new WeaverPublicationState.Snapshot(
+                chainId,
+                chain.status().name(),
+                confirmed,
+                pending == null
+                        ? null
+                        : new WeaverConnectionStatePublished.Target(pending.eventId(), pending.outcomeId()));
         var next = state.advance(view, era, scoring ? event.eventId() : null);
         publications.save(event.gameId(), next);
         return new PublicChainState(
