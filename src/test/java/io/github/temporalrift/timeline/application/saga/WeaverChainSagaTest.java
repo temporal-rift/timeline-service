@@ -63,6 +63,7 @@ import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
+import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaState;
 import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaStatus;
 import io.github.temporalrift.timeline.domain.weaverchain.ChainStatus;
@@ -108,6 +109,9 @@ class WeaverChainSagaTest {
         }
     };
 
+    @Mock
+    WeaverPublicationStore publications;
+
     FakeChains chains;
     FakeSagas sagas;
     WeaverChainSaga saga;
@@ -126,6 +130,7 @@ class WeaverChainSagaTest {
                 THREE_LINK_CHAINS,
                 tapestry,
                 paradoxRules,
+                publications,
                 clock);
     }
 
@@ -441,6 +446,7 @@ class WeaverChainSagaTest {
                 () -> completionLength,
                 tapestry,
                 paradoxRules,
+                publications,
                 clock);
     }
 
@@ -1227,6 +1233,7 @@ class WeaverChainSagaTest {
                 THREE_LINK_CHAINS,
                 tapestry,
                 paradoxRules,
+                publications,
                 clock);
         var coordinate = stubValidCoordinate();
 
@@ -1276,6 +1283,7 @@ class WeaverChainSagaTest {
                 THREE_LINK_CHAINS,
                 tapestry,
                 paradoxRules,
+                publications,
                 clock);
         var first = liveOutcome(1);
         saga.playThread(GAME_ID, 1, PLAYER_ID, first.eventId(), first.outcomeId());

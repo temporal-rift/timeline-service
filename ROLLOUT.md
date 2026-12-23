@@ -4,6 +4,34 @@ Use a stop-and-start cutover in both directions. Keep creation limited to legacy
 
 Drain publications on the outgoing release. Verify zero unfinished outbox rows, zero active claims where the claim table exists, no in-flight broker sends and no unresolved failed deliveries. Stop every outgoing relay and listener, verify the old consumer members have left and recheck the drain before starting any replacement. Do not overlap relay generations even for legacy games. Kafka must support transactions and permit the relay to use its game-scoped transactional IDs. Only enable two-slot creation after every partition belongs to upgraded consumers. Confirm mode selection before the first close.
 
+## Weaver state and scoring receipts
+
+These steps apply to every game mode, including single-slot games. Before the first
+revisioned publication, stop new games and finish active games on the outgoing writer.
+Drain the relay and both consumer groups. Verify the baseline schemas include the
+receipt and revision columns before replacing all Game and Read consumers.
+Verify partition ownership and stop every old Timeline
+writer before the new writer accepts input. A missing receipt list means legacy
+scoring. An empty list certifies that the era has no scoring chain facts.
+
+Keep a game on compatible writers and readers from its first revisioned event through
+completion. For rollback, stop new games and finish **all** active games on the
+compatible release before draining. Retain the publication state, scoring receipts
+and projection revisions. Keep compatible readers for stored revisioned data.
+Pausing publication alone does not make the older readers safe.
+
+If an incompatible instance handled a live game, pause that game before closing or
+scoring another era. Reconstruct the ordered envelope identities from authoritative
+publication history for each game and era. Include additions, completions, breaks
+and invalidations other than game-end cleanup. Compare every identity with Timeline's
+receipt list and Game's fact rows, including additional receipts for repeated clears.
+Verify that each scored era used the declared inputs exactly once. Rebuild affected
+Read projections in isolation with fresh processing claims. Compare chain identity,
+confirmed links, pending targets and connection revisions with authoritative state.
+Restore compatible instances and resume only after the records agree. If history is
+incomplete or an incorrect closure was already published, keep the game paused for
+repair. Restarting or redelivering claimed events cannot recover missing identities.
+
 ## Rollback
 
 For rollback, first stop new two-slot creation and let upgraded consumers finish every active two-slot game. Reconcile accepted rounds with settlement acknowledgements by game, era and round. If a mode or close was missed, restore mode first, then reissue the missing public close with a fresh envelope ID for the same coordinates. Redeliver missing frozen input only on its restricted channel. Verify settlement, no pending handoffs and a complete drain before following the same stop-and-start procedure.

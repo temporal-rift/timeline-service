@@ -4,11 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainState;
+import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainStatus;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
 import io.github.temporalrift.timeline.domain.event.ChainBrokenEvent;
 import io.github.temporalrift.timeline.domain.event.ChainCompletedEvent;
@@ -49,7 +52,7 @@ class TimelineEventWireMapperTest {
                                 winningOutcomeId),
                         new TerminalResolution(cascadedEventId, 1, TerminalResolution.TerminalState.CASCADED, null)));
 
-        var wire = mapper.toWire(event);
+        var wire = mapper.toWire(event, null);
 
         assertThat(wire.gameId()).isEqualTo(gameId);
         assertThat(wire.eraNumber()).isEqualTo(1);
@@ -155,7 +158,7 @@ class TimelineEventWireMapperTest {
         var outcomeId = UUID.randomUUID();
         var event = new ChainLinkThreadedEvent(gameId, 2, chainId, playerId, eventId, outcomeId);
 
-        var wire = mapper.toWire(event);
+        var wire = mapper.toWire(event, null);
 
         assertThat(wire.gameId()).isEqualTo(gameId);
         assertThat(wire.eraNumber()).isEqualTo(2);
@@ -176,7 +179,7 @@ class TimelineEventWireMapperTest {
         var event = new ChainLinkAddedEvent(
                 gameId, chainId, playerId, linkedEventId, linkedOutcomeId, 2, previousLinkEventId, 3);
 
-        var wire = mapper.toWire(event);
+        var wire = mapper.toWire(event, null);
 
         assertThat(wire.gameId()).isEqualTo(gameId);
         assertThat(wire.chainId()).isEqualTo(chainId);
@@ -186,6 +189,23 @@ class TimelineEventWireMapperTest {
         assertThat(wire.chainLength()).isEqualTo(2);
         assertThat(wire.previousLinkEventId()).isEqualTo(previousLinkEventId);
         assertThat(wire.eraNumber()).isEqualTo(3);
+    }
+
+    @Test
+    void fullFourLinkChainPreservesHistoryWithinTwoKibibytes() {
+        var links = IntStream.rangeClosed(2, 5)
+                .mapToObj(era -> new ChainCompletedEvent.ChainLinkEntry(UUID.randomUUID(), UUID.randomUUID(), era))
+                .toList();
+        var chain = UUID.randomUUID();
+        var event = new ChainCompletedEvent(UUID.randomUUID(), 5, chain, UUID.randomUUID(), links);
+        var ids =
+                links.stream().map(ChainCompletedEvent.ChainLinkEntry::eventId).toList();
+        var state = new PublicChainState(Long.MAX_VALUE, chain, PublicChainStatus.COMPLETED, 4, ids, null);
+        var wire = mapper.toWire(event, state);
+        var json = JsonMapper.builder().build();
+        var bytes = json.writeValueAsBytes(wire);
+        assertThat(bytes).hasSizeLessThan(2048);
+        assertThat(json.readValue(bytes, wire.getClass())).isEqualTo(wire);
     }
 
     @Test
@@ -202,7 +222,7 @@ class TimelineEventWireMapperTest {
                 playerId,
                 List.of(new ChainCompletedEvent.ChainLinkEntry(firstEvent, firstOutcome, 1)));
 
-        var wire = mapper.toWire(event);
+        var wire = mapper.toWire(event, null);
 
         assertThat(wire.gameId()).isEqualTo(gameId);
         assertThat(wire.eraNumber()).isEqualTo(3);
@@ -222,7 +242,7 @@ class TimelineEventWireMapperTest {
         var paradoxId = UUID.randomUUID();
         var event = new ChainBrokenEvent(gameId, 2, chainId, playerId, paradoxId, 2);
 
-        var wire = mapper.toWire(event);
+        var wire = mapper.toWire(event, null);
 
         assertThat(wire.gameId()).isEqualTo(gameId);
         assertThat(wire.eraNumber()).isEqualTo(2);
@@ -249,7 +269,7 @@ class TimelineEventWireMapperTest {
                 1,
                 InvalidationCause.RESOLVED_DIFFERENTLY);
 
-        var wire = mapper.toWire(event);
+        var wire = mapper.toWire(event, null);
 
         assertThat(wire.gameId()).isEqualTo(gameId);
         assertThat(wire.eraNumber()).isEqualTo(2);
@@ -350,7 +370,7 @@ class TimelineEventWireMapperTest {
         var event = new ChainReAnchoredEvent(
                 gameId, 2, chainId, playerId, discardedEventId, discardedOutcomeId, linkedEventId, linkedOutcomeId, 2);
 
-        var wire = mapper.toWire(event);
+        var wire = mapper.toWire(event, null);
 
         assertThat(wire.gameId()).isEqualTo(gameId);
         assertThat(wire.eraNumber()).isEqualTo(2);

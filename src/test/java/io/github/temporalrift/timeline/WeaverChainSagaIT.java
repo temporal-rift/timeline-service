@@ -1,14 +1,21 @@
 package io.github.temporalrift.timeline;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +26,17 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import io.github.temporalrift.timeline.application.command.ConnectionSettlement;
+import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
+import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
+import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
+import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
+import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 /**
  * Kafka-level proof of the Weaver chain saga: THREAD opens a pending link on a not-yet-resolved current-era
@@ -51,6 +69,103 @@ class WeaverChainSagaIT {
 
     @Autowired
     DrawRoll drawRoll;
+
+    @Autowired
+    WeaverChainSagaUseCase saga;
+
+    @Autowired
+    WeaverPublicationStore publications;
+
+    @Autowired
+    TransactionTemplate transactions;
+
+    @Autowired
+    WeaverChainRepository chains;
+
+    @Autowired
+    TimelineEventPublisher publisher;
+
+    @Autowired
+    FutureEventEraIndexPort index;
+
+    @Test
+    void closedManifestRollsBackChainAppendAndPublication() {
+        var game = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var outcome = UUID.randomUUID();
+        draftEra(game, 2, event, outcome);
+        assertThat(saga.playThread(game, 2, UUID.randomUUID(), event, outcome)).isTrue();
+        awaitChainLinkThreaded(game, 1);
+        var before = transactions.execute(tx -> {
+            var closed = publications.lock(game).close(2);
+            publications.save(game, closed);
+            return closed;
+        });
+        Set<UUID> annihilated = Set.of();
+        assertThatThrownBy(() -> saga.resolvePendingLink(game, 2, event, outcome, annihilated))
+                .hasMessageContaining("Chain fact after scoring manifest closed");
+        transactions.executeWithoutResult(tx -> {
+            assertThat(publications.lock(game)).isEqualTo(before);
+            var chain = chains.findById(before.snapshot().chainId());
+            assertThat(chain.links()).isEmpty();
+            assertThat(chain.pendingLink().eventId()).isEqualTo(event);
+            assertThat(chain.pendingLink().outcomeId()).isEqualTo(outcome);
+        });
+        assertThat(jdbcTemplate.queryForList(
+                        "SELECT headers->>'eventType' FROM outbox_events WHERE message_key=?",
+                        String.class,
+                        game.toString()))
+                .doesNotContain(CHAIN_LINK_ADDED);
+        assertThat(payloadsOf(messagesFor(game), CHAIN_LINK_ADDED)).isEmpty();
+    }
+
+    @Test
+    void concurrentThreadsAndObjectiveUpdatePreserveBothPublishedStates() throws Exception {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var outcome = UUID.randomUUID();
+        draftEra(game, 2, event, outcome);
+        transactions.executeWithoutResult(tx -> {
+            index.open(new EraOpeningPublished(game, 3, List.of()));
+            index.saveConnections(
+                    game, 3, WeaverConnections.atOpening(WeaverConnections.Lineage.EMPTY, Map.of(), List.of()));
+        });
+        var start = new CyclicBarrier(3);
+        Callable<Boolean> thread = () -> {
+            start.await(10, TimeUnit.SECONDS);
+            return saga.playThread(game, 2, player, event, outcome);
+        };
+        var target = new Target(UUID.randomUUID(), UUID.randomUUID());
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = workers.submit(thread);
+            var second = workers.submit(thread);
+            var update = workers.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                transactions.executeWithoutResult(tx -> {
+                    var before = index.connections(game, 3).orElseThrow();
+                    var after = before.thread(player, target, WeaverConnections.ThreadStatus.LIVE);
+                    new ConnectionSettlement(index, publisher, Clock.systemUTC()).save(game, 3, before, after);
+                });
+                return true;
+            });
+            assertThat(first.get(20, TimeUnit.SECONDS)).isNotEqualTo(second.get(20, TimeUnit.SECONDS));
+            assertThat(update.get(20, TimeUnit.SECONDS)).isTrue();
+        }
+        transactions.executeWithoutResult(tx -> {
+            var state = publications.lock(game);
+            assertThat(state.revision()).isOne();
+            assertThat(state.snapshot().pending()).isEqualTo(new Target(event, outcome));
+            assertThat(state.connections().get(3).revision()).isOne();
+            assertThat(index.connections(game, 3).orElseThrow().pending()).isEqualTo(target);
+        });
+        awaitChainLinkThreaded(game, 1);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(payloadsOf(messagesFor(game), "WeaverConnectionStatePublished"))
+                        .singleElement()
+                        .satisfies(payload ->
+                                assertThat(payload.get("connectionRevision")).hasToString("1")));
+    }
 
     @BeforeEach
     void clearCollector() {
@@ -99,6 +214,17 @@ class WeaverChainSagaIT {
                         () -> assertThat(eventTypesOf(messagesFor(gameId))).contains(CHAIN_COMPLETED));
 
         var added = payloadsOf(messagesFor(gameId), CHAIN_LINK_ADDED);
+        var chainId = assertChainGrowth(added, era2Event);
+        var completed = payloadsOf(messagesFor(gameId), CHAIN_COMPLETED).getFirst();
+        assertThat(completed.get("chainId")).hasToString(chainId);
+        assertThat(completed.get("playerId")).hasToString(weaver.toString());
+        assertThat((List<?>) completed.get("links")).hasSize(3);
+        assertCompletedSnapshot(
+                completed, added.getLast(), List.of(era2Event.toString(), era3Event.toString(), era4Event.toString()));
+        assertFinalReceipts(gameId);
+    }
+
+    private static String assertChainGrowth(List<Map<String, Object>> added, UUID era2Event) {
         assertThat(added).hasSize(3);
         var chainId = added.get(0).get("chainId").toString();
         assertThat(added)
@@ -108,11 +234,36 @@ class WeaverChainSagaIT {
         assertThat(added.get(2)).containsEntry("chainLength", 3);
         assertThat(added.get(0).get("linkedEventId")).hasToString(era2Event.toString());
         assertThat(added.get(1).get("previousLinkEventId")).hasToString(era2Event.toString());
+        return chainId;
+    }
 
-        var completed = payloadsOf(messagesFor(gameId), CHAIN_COMPLETED).getFirst();
-        assertThat(completed.get("chainId")).hasToString(chainId);
-        assertThat(completed.get("playerId")).hasToString(weaver.toString());
-        assertThat((List<?>) completed.get("links")).hasSize(3);
+    private static void assertCompletedSnapshot(
+            Map<String, Object> completed, Map<String, Object> last, List<String> ids) {
+        var snapshot = completed.get("chainState");
+        assertThat(snapshot).isEqualTo(last.get("chainState"));
+        Map<Object, Object> fields = new HashMap<>((Map<?, ?>) snapshot);
+        assertThat(fields)
+                .containsEntry("chainId", completed.get("chainId"))
+                .containsEntry("status", "COMPLETED")
+                .containsEntry("length", 3)
+                .containsEntry("confirmedEventIds", ids)
+                .containsEntry("revision", 6)
+                .doesNotContainKey("playerId");
+    }
+
+    private void assertFinalReceipts(UUID gameId) {
+        var expected = messagesFor(gameId).stream()
+                .filter(m -> CHAIN_LINK_ADDED.equals(m.eventType()) || CHAIN_COMPLETED.equals(m.eventType()))
+                .filter(m -> Integer.valueOf(4).equals(m.payload().get("eraNumber")))
+                .map(TimelineEventsTestCollector.CollectedMessage::eventId)
+                .toList();
+        assertThat(expected).hasSize(2).doesNotContainNull();
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(payloadsOf(messagesFor(gameId), "EraResolutionCompleted"))
+                        .anySatisfy(payload -> {
+                            assertThat(payload).containsEntry("eraNumber", 4);
+                            assertThat(payload).containsEntry("chainFactEventIds", expected);
+                        }));
     }
 
     @Test

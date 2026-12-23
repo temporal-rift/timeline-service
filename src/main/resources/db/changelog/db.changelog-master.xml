@@ -52,4 +52,5 @@
     <include file="db/changelog/cascadecarryforward/001-create-cascade-carry-forward.xml"/>
     <include file="db/changelog/simulation/001-create-simulation-execution.xml"/>
 
+    <include file="db/changelog/weaver/001-publication.xml"/>
 </databaseChangeLog>
