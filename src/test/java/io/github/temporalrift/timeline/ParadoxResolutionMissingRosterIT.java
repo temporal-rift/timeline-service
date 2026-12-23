@@ -127,6 +127,8 @@ class ParadoxResolutionMissingRosterIT {
         // A COLLIDE equalizing the leading pair trips DEAD_HEAT.
         publisher.cardPlayed(gameId, eraNumber, paradoxedEventId, "COLLIDE", firstOutcomeId, secondOutcomeId);
         publisher.actionRoundClosed(gameId, eraNumber, 1);
+        publisher.actionRoundClosed(gameId, eraNumber, 2);
+        publisher.actionRoundClosed(gameId, eraNumber, 3);
         publisher.resolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))

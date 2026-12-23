@@ -91,6 +91,8 @@ class InMemoryParityIT {
                         20),
                 GameEventRecords.cardPlayed(gameId, UUID.randomUUID(), 1, futureEventId, "PUSH", outcomes.get(1)),
                 GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 1),
+                GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 2),
+                GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 3),
                 GameEventRecords.resolutionStarted(gameId, UUID.randomUUID(), 1));
 
         configure.handle(ExecutionContextTestData.context("42"));

@@ -4,6 +4,18 @@ Use a stop-and-start cutover in both directions. Keep creation limited to legacy
 
 Drain publications on the outgoing release. Verify zero unfinished outbox rows, zero active claims where the claim table exists, no in-flight broker sends and no unresolved failed deliveries. Stop every outgoing relay and listener, verify the old consumer members have left and recheck the drain before starting any replacement. Do not overlap relay generations even for legacy games. Kafka must support transactions and permit the relay to use its game-scoped transactional IDs. Only enable two-slot creation after every partition belongs to upgraded consumers. Confirm mode selection before the first close.
 
+## Single-slot round recovery
+
+Timeline records each close and resolution request for its game and era. It
+replays closed rounds in ascending order and resolves only after all three
+rounds have settled. A committed replay claim from an earlier release counts
+as settlement. Frozen input remains exclusive to two-slot play.
+
+If resolution waits on a parked close, recover the original action records
+first and replay the missing close with its original identity. The pending
+request resumes automatically. Verify settlement and a single era resolution
+before retiring the era. Do not synthesize a replacement close or clear claims.
+
 ## Weaver state and scoring receipts
 
 These steps apply to every game mode, including single-slot games. Before the first

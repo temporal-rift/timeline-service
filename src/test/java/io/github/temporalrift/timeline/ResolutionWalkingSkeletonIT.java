@@ -61,6 +61,9 @@ class ResolutionWalkingSkeletonIT {
 
         publishEraStarted(gameId, eraNumber);
         publishEventsDrawn(gameId, eraNumber, futureEventId, winnerOutcomeId, 70, loserOutcomeId, 30);
+        publishActionRoundClosed(gameId, eraNumber, 1);
+        publishActionRoundClosed(gameId, eraNumber, 2);
+        publishActionRoundClosed(gameId, eraNumber, 3);
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -110,6 +113,9 @@ class ResolutionWalkingSkeletonIT {
         publishEraStarted(gameId, eraNumber);
         publishEventsDrawn(gameId, eraNumber, futureEventId, winnerOutcomeId, 60, loserOutcomeId, 40);
         awaitFutureEventIndexed(gameId, eraNumber);
+        publishActionRoundClosed(gameId, eraNumber, 1);
+        publishActionRoundClosed(gameId, eraNumber, 2);
+        publishActionRoundClosed(gameId, eraNumber, 3);
         publishResolutionStarted(gameId, eraNumber, resolutionEventId);
 
         await().atMost(Duration.ofSeconds(30))
@@ -150,6 +156,8 @@ class ResolutionWalkingSkeletonIT {
         // ordering alone (not a test-only wait) guarantees the shift is applied before resolution runs.
         publishCardPlayed(gameId, eraNumber, futureEventId, "PUSH", null, pushedOutcomeId);
         publishActionRoundClosed(gameId, eraNumber, 1);
+        publishActionRoundClosed(gameId, eraNumber, 2);
+        publishActionRoundClosed(gameId, eraNumber, 3);
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -186,6 +194,8 @@ class ResolutionWalkingSkeletonIT {
 
         publishCardPlayed(gameId, eraNumber, futureEventId, "PUSH", "III", null, pushedOutcomeId);
         publishActionRoundClosed(gameId, eraNumber, 1);
+        publishActionRoundClosed(gameId, eraNumber, 2);
+        publishActionRoundClosed(gameId, eraNumber, 3);
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -234,6 +244,8 @@ class ResolutionWalkingSkeletonIT {
                 suppressingPlayerId,
                 null);
         publishActionRoundClosed(gameId, eraNumber, 1);
+        publishActionRoundClosed(gameId, eraNumber, 2);
+        publishActionRoundClosed(gameId, eraNumber, 3);
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -273,6 +285,8 @@ class ResolutionWalkingSkeletonIT {
 
         publishCardPlayed(gameId, eraNumber, stalledEventId, "STALL", null, null);
         publishActionRoundClosed(gameId, eraNumber, 1);
+        publishActionRoundClosed(gameId, eraNumber, 2);
+        publishActionRoundClosed(gameId, eraNumber, 3);
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -313,6 +327,9 @@ class ResolutionWalkingSkeletonIT {
         // The one-era delay is spent: resolving era 2 directly (its era-index entry already exists from the
         // carry-over above) must produce a normal OUTCOME_APPLIED, proving the event doesn't stay stalled
         // forever.
+        publishActionRoundClosed(gameId, eraNumber + 1, 1);
+        publishActionRoundClosed(gameId, eraNumber + 1, 2);
+        publishActionRoundClosed(gameId, eraNumber + 1, 3);
         publishResolutionStarted(gameId, eraNumber + 1, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {

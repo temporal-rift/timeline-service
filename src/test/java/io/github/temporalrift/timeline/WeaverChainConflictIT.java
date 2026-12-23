@@ -74,6 +74,7 @@ class WeaverChainConflictIT {
         awaitCount(gameId, CHAIN_LINK_THREADED, 3);
         publisher.specialActionPlayed(gameId, 3, 2, event, "ANNIHILATE", predicted);
         publisher.actionRoundClosed(gameId, 3, 2);
+        publisher.actionRoundClosed(gameId, 3, 3);
         publisher.resolutionStarted(gameId, 3, UUID.randomUUID());
         awaitParadox(gameId, "CHAIN_CONFLICT");
         publisher.paradoxResolutionCardPlayed(gameId, 3, weaver, "STABILIZE", event, predicted);
@@ -111,6 +112,7 @@ class WeaverChainConflictIT {
         assertThat(eventTypesOf(gameId)).doesNotContain(CHAIN_LINK_INVALIDATED);
 
         // Nobody stabilizes: the conflict stands and the phase timer cascades the event.
+        publisher.actionRoundClosed(gameId, 3, 3);
         publisher.resolutionStarted(gameId, 3, UUID.randomUUID());
         awaitParadox(gameId, "CHAIN_CONFLICT");
         awaitCount(gameId, PARADOX_CASCADED, 1);
@@ -142,6 +144,7 @@ class WeaverChainConflictIT {
         // Collide ties the Thread-lifted prediction with its rival above the third outcome: a Dead Heat.
         publisher.cardPlayedInRound(gameId, 1, 2, event, "COLLIDE", "II", predicted, rival);
         publisher.actionRoundClosed(gameId, 1, 2);
+        publisher.actionRoundClosed(gameId, 1, 3);
         publisher.resolutionStarted(gameId, 1, UUID.randomUUID());
         awaitParadox(gameId, "DEAD_HEAT");
         awaitCount(gameId, PARADOX_CASCADED, 1);
@@ -173,6 +176,7 @@ class WeaverChainConflictIT {
             weaverSpecial(gameId, era, 2, weaver, "THREAD", event, winner);
             publisher.actionRoundClosed(gameId, era, 2);
             awaitCount(gameId, CHAIN_LINK_THREADED, era);
+            publisher.actionRoundClosed(gameId, era, 3);
             publisher.resolutionStarted(gameId, era, UUID.randomUUID());
             awaitWinner(gameId, event, winner);
             awaitCount(gameId, CHAIN_LINK_ADDED, era);

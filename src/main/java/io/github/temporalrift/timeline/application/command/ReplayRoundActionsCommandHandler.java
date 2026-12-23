@@ -1,6 +1,5 @@
 package io.github.temporalrift.timeline.application.command;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -213,7 +212,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         if (handoffs.isTwoSlot(gameId) || eraIndex.objectiveEras(gameId) > 0) {
             advance(new Coordinate(gameId, eraNumber, FINAL_ROUND), Handoff::requestResolution);
         } else {
-            resolveEra.resolve(gameId, eraNumber);
+            advanceSingleSlot(new Coordinate(gameId, eraNumber, FINAL_ROUND), Handoff::requestResolution);
         }
     }
 
@@ -280,11 +279,40 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             advance(new Coordinate(gameId, eraNumber, roundNumber), Handoff::close);
             return;
         }
-        var roundId =
-                UUID.nameUUIDFromBytes((gameId + "/" + eraNumber + "/" + roundNumber).getBytes(StandardCharsets.UTF_8));
-        if (!processedEvents.claim(roundId, "futureevent.round-replay")) {
+        advanceSingleSlot(new Coordinate(gameId, eraNumber, roundNumber), Handoff::close);
+    }
+
+    /** The game lock protects the entire drain, including a request that arrived before any close. */
+    private void advanceSingleSlot(Coordinate key, UnaryOperator<Handoff> transition) {
+        var current = handoffs.lock(key);
+        var next = transition.apply(current);
+        if (next.equals(current)) {
             return;
         }
+        handoffs.save(key, next);
+        for (int round = 1; round <= FINAL_ROUND; round++) {
+            var coordinate = new Coordinate(key.gameId(), key.eraNumber(), round);
+            var state = round == key.roundNumber() ? next : handoffs.lock(coordinate);
+            if (!state.closed()) {
+                return;
+            }
+            if (!state.settled()) {
+                replaySingleSlot(coordinate);
+                handoffs.save(coordinate, state.finish());
+            }
+            if (round == FINAL_ROUND && state.resolutionRequested()) {
+                resolveEra.resolve(key.gameId(), key.eraNumber());
+            }
+        }
+    }
+
+    private void replaySingleSlot(Coordinate coordinate) {
+        if (!processedEvents.claim(coordinate.replayId(), Coordinate.REPLAY_CONSUMER)) {
+            return;
+        }
+        var gameId = coordinate.gameId();
+        int eraNumber = coordinate.eraNumber();
+        int roundNumber = coordinate.roundNumber();
         var actions = buffer.findByRound(gameId, eraNumber, roundNumber).stream()
                 .sorted(SIMULTANEOUS_ORDER)
                 .toList();

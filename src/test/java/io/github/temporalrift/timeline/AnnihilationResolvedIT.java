@@ -49,6 +49,8 @@ class AnnihilationResolvedIT {
 
         publisher.specialActionPlayed(gameId, 1, eventId, "ANNIHILATE", leaderId);
         publisher.actionRoundClosed(gameId, 1, 1);
+        publisher.actionRoundClosed(gameId, 1, 2);
+        publisher.actionRoundClosed(gameId, 1, 3);
         publisher.resolutionStarted(gameId, 1, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))

@@ -117,6 +117,8 @@ class SimulationExecutionIT {
         gameEvents.cardPlayed(gameId, 1, paradoxedEventId, "COLLIDE", tiedA, tiedB);
         gameEvents.actionRoundClosed(gameId, 1, 1);
         var resolutionStarted = UUID.randomUUID();
+        gameEvents.actionRoundClosed(gameId, 1, 2);
+        gameEvents.actionRoundClosed(gameId, 1, 3);
         gameEvents.resolutionStarted(gameId, 1, resolutionStarted);
 
         await().atMost(Duration.ofSeconds(30)).until(() -> count(gameId, PARADOX_DETECTED) == 1);
