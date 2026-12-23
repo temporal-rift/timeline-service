@@ -99,6 +99,17 @@ class WeaverChainSagaIT {
                         () -> assertThat(eventTypesOf(messagesFor(gameId))).contains(CHAIN_COMPLETED));
 
         var added = payloadsOf(messagesFor(gameId), CHAIN_LINK_ADDED);
+        var chainId = assertChainGrowth(added, era2Event);
+        var completed = payloadsOf(messagesFor(gameId), CHAIN_COMPLETED).getFirst();
+        assertThat(completed.get("chainId")).hasToString(chainId);
+        assertThat(completed.get("playerId")).hasToString(weaver.toString());
+        assertThat((List<?>) completed.get("links")).hasSize(3);
+        assertCompletedSnapshot(
+                completed, added.getLast(), List.of(era2Event.toString(), era3Event.toString(), era4Event.toString()));
+        assertFinalReceipts(gameId);
+    }
+
+    private static String assertChainGrowth(List<Map<String, Object>> added, UUID era2Event) {
         assertThat(added).hasSize(3);
         var chainId = added.get(0).get("chainId").toString();
         assertThat(added)
@@ -108,14 +119,7 @@ class WeaverChainSagaIT {
         assertThat(added.get(2)).containsEntry("chainLength", 3);
         assertThat(added.get(0).get("linkedEventId")).hasToString(era2Event.toString());
         assertThat(added.get(1).get("previousLinkEventId")).hasToString(era2Event.toString());
-
-        var completed = payloadsOf(messagesFor(gameId), CHAIN_COMPLETED).getFirst();
-        assertThat(completed.get("chainId")).hasToString(chainId);
-        assertThat(completed.get("playerId")).hasToString(weaver.toString());
-        assertThat((List<?>) completed.get("links")).hasSize(3);
-        assertCompletedSnapshot(
-                completed, added.getLast(), List.of(era2Event.toString(), era3Event.toString(), era4Event.toString()));
-        assertFinalReceipts(gameId);
+        return chainId;
     }
 
     private static void assertCompletedSnapshot(
