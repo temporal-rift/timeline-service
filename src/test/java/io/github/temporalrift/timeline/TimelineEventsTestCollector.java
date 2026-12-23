@@ -33,7 +33,8 @@ class TimelineEventsTestCollector {
                 ? objectMapper.readValue(bytes, Map.class)
                 : (Map<String, Object>) message.getPayload();
         var eventType = message.getHeaders().get("eventType", String.class);
-        received.add(new CollectedMessage(eventType, payload));
+        received.add(
+                new CollectedMessage(eventType, payload, message.getHeaders().get("eventId", String.class)));
     }
 
     List<CollectedMessage> messagesFor(UUID gameId) {
@@ -46,5 +47,5 @@ class TimelineEventsTestCollector {
         return messagesFor(gameId).stream().map(CollectedMessage::eventType).toList();
     }
 
-    record CollectedMessage(String eventType, Map<String, Object> payload) {}
+    record CollectedMessage(String eventType, Map<String, Object> payload, String eventId) {}
 }

@@ -39,6 +39,7 @@ import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
+import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaState;
 import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaStatus;
 import io.github.temporalrift.timeline.domain.weaverchain.ChainLink;
@@ -84,6 +85,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     private final WeaverChainRulesPort rules;
     private final TapestryRulesPort tapestryRules;
     private final ParadoxDetectionRulesPort paradoxRules;
+    private final WeaverPublicationStore publications;
     private final Clock clock;
 
     // The two ExecutionEntropy beans are conditional on opposite values of game.simulation.enabled,
@@ -99,7 +101,9 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
             WeaverChainRulesPort rules,
             TapestryRulesPort tapestryRules,
             ParadoxDetectionRulesPort paradoxRules,
+            WeaverPublicationStore publications,
             Clock clock) {
+        this.publications = publications;
         this.chains = chains;
         this.sagas = sagas;
         this.futureEvents = futureEvents;
@@ -115,6 +119,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Override
     @Transactional
     public boolean playThread(UUID gameId, int eraNumber, UUID playerId, UUID eventId, UUID outcomeId) {
+        publications.lock(gameId);
         var coordinate = new OutcomeCoordinate(eventId, outcomeId);
         return sagas.findCompletedByGameAndPlayer(gameId, playerId)
                 .map(completed -> {
@@ -225,6 +230,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Override
     @Transactional
     public void playTapestry(UUID gameId, int eraNumber, UUID playerId) {
+        publications.lock(gameId);
         var saga = sagas.findOpenByGameAndPlayer(gameId, playerId).orElse(null);
         if (saga == null) {
             publishSpecialRejected(
@@ -293,6 +299,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Override
     @Transactional
     public void playReweave(UUID gameId, int eraNumber, UUID playerId, UUID targetEventId, UUID targetOutcomeId) {
+        publications.lock(gameId);
         var saga = sagas.findOpenByGameAndPlayer(gameId, playerId).orElse(null);
         var target = new OutcomeCoordinate(targetEventId, targetOutcomeId);
         if (saga == null) {
@@ -406,6 +413,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Override
     @Transactional
     public boolean protectsPending(UUID gameId, int eraNumber, UUID eventId, UUID outcomeId) {
+        publications.lock(gameId);
         return sagas.findOpenByGame(gameId).stream()
                 .filter(saga -> isProtectionArmed(saga, eraNumber))
                 .anyMatch(saga -> matchesPendingLink(chains.findById(saga.chainId()), eraNumber, eventId, outcomeId));
@@ -414,6 +422,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Override
     @Transactional
     public boolean blockAnnihilate(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId) {
+        publications.lock(gameId);
         if (eraIndex.objectiveEras(gameId) == 0 && tapestryRules.protection() != TapestryProtection.BLOCKS_ERASURE) {
             return false;
         }
@@ -431,6 +440,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Override
     @Transactional
     public void annihilateOutcome(UUID gameId, int eraNumber, UUID targetEventId, UUID targetOutcomeId) {
+        publications.lock(gameId);
         for (var saga : sagas.findOpenByGame(gameId)) {
             reactToErasure(saga, gameId, eraNumber, targetEventId, targetOutcomeId);
         }
@@ -501,6 +511,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Transactional
     public void resolvePendingLink(
             UUID gameId, int eraNumber, UUID eventId, UUID winningOutcomeId, Set<UUID> annihilatedOutcomeIds) {
+        publications.lock(gameId);
         for (var saga : sagas.findOpenByGame(gameId)) {
             resolvePendingLinkForSaga(saga, gameId, eraNumber, eventId, winningOutcomeId, annihilatedOutcomeIds);
         }
@@ -541,6 +552,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Override
     @Transactional
     public void expireWinnerlessPendingLink(UUID gameId, int eraNumber, UUID eventId) {
+        publications.lock(gameId);
         for (var saga : sagas.findOpenByGame(gameId)) {
             var chain = chains.findById(saga.chainId());
             var pending = chain.pendingLink();
@@ -554,6 +566,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Override
     @Transactional
     public void breakChainOnCascadedParadox(UUID gameId, int eraNumber, UUID eventId, UUID outcomeId, UUID paradoxId) {
+        publications.lock(gameId);
         for (var saga : sagas.findOpenByGame(gameId)) {
             breakChainForSaga(saga, gameId, eraNumber, eventId, outcomeId, paradoxId);
         }
@@ -686,6 +699,7 @@ class WeaverChainSaga implements WeaverChainSagaUseCase {
     @Override
     @Transactional
     public void endGame(UUID gameId) {
+        publications.lock(gameId);
         for (var saga : sagas.findOpenByGame(gameId)) {
             var chain = chains.findById(saga.chainId());
             if (chain.pendingLink() != null) {

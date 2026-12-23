@@ -113,6 +113,25 @@ class WeaverChainSagaIT {
         assertThat(completed.get("chainId")).hasToString(chainId);
         assertThat(completed.get("playerId")).hasToString(weaver.toString());
         assertThat((List<?>) completed.get("links")).hasSize(3);
+        var snapshot = (Map<?, ?>) completed.get("chainState");
+        assertThat(snapshot).isEqualTo(added.getLast().get("chainState"));
+        assertThat(snapshot.get("confirmedEventIds"))
+                .isEqualTo(List.of(era2Event.toString(), era3Event.toString(), era4Event.toString()));
+        assertThat(snapshot.get("status")).isEqualTo("COMPLETED");
+        assertThat(snapshot.get("revision")).isEqualTo(6);
+        assertThat(snapshot.get("playerId")).isNull();
+        var expected = messagesFor(gameId).stream()
+                .filter(m -> CHAIN_LINK_ADDED.equals(m.eventType()) || CHAIN_COMPLETED.equals(m.eventType()))
+                .filter(m -> Integer.valueOf(4).equals(m.payload().get("eraNumber")))
+                .map(TimelineEventsTestCollector.CollectedMessage::eventId)
+                .toList();
+        assertThat(expected).hasSize(2).doesNotContainNull();
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(payloadsOf(messagesFor(gameId), "EraResolutionCompleted"))
+                        .anySatisfy(payload -> {
+                            assertThat(payload).containsEntry("eraNumber", 4);
+                            assertThat(payload.get("chainFactEventIds")).isEqualTo(expected);
+                        }));
     }
 
     @Test

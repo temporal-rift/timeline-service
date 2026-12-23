@@ -39,6 +39,7 @@ import io.github.temporalrift.timeline.contract.RoundActionBufferPortContract;
 import io.github.temporalrift.timeline.contract.ScanEntitlementPortContract;
 import io.github.temporalrift.timeline.contract.SimulationRepositoriesContract;
 import io.github.temporalrift.timeline.contract.WeaverChainSagaRepositoryContract;
+import io.github.temporalrift.timeline.contract.WeaverPublicationContract;
 import io.github.temporalrift.timeline.domain.port.out.AggregateSnapshotPort;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.ClockOperationRepository;
@@ -55,6 +56,7 @@ import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
+import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 
 /** The port contracts against the PostgreSQL-backed adapters: the reference the in-memory adapters must match. */
 @DataJpaTest(properties = "game.simulation.enabled=true")
@@ -73,6 +75,7 @@ import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository
     JpaProcessedEventAdapter.class,
     JpaRoundActionBufferAdapter.class,
     JpaScanEntitlementAdapter.class,
+    JpaWeaverPublicationStore.class,
     JpaWeaverChainSagaAdapter.class,
     ClockOperationRepositoryAdapter.class,
     EntropyDecisionRepositoryAdapter.class,
@@ -96,7 +99,8 @@ class JpaPortContractTest
                 RoundActionBufferPortContract,
                 ScanEntitlementPortContract,
                 SimulationRepositoriesContract,
-                WeaverChainSagaRepositoryContract {
+                WeaverChainSagaRepositoryContract,
+                WeaverPublicationContract {
 
     static class Beans {
         @Bean
@@ -194,7 +198,7 @@ class JpaPortContractTest
         jdbcTemplate.execute("TRUNCATE TABLE simulation_seat, simulation_execution, simulation_clock_operation, "
                 + "simulation_closed_execution, simulation_closed_game, simulation_event_fence, "
                 + "game_membership, processed_events, paradox_resolution_phase, "
-                + "round_handoff, round_game_state, outbox_events, outbox_delivery_claim");
+                + "weaver_publication, round_handoff, round_game_state, outbox_events, outbox_delivery_claim");
     }
 
     @Override
@@ -300,6 +304,14 @@ class JpaPortContractTest
     @Override
     public EntropyDecisionRepository entropyDecisions() {
         return entropyDecisions;
+    }
+
+    @Autowired
+    WeaverPublicationStore publicationStore;
+
+    @Override
+    public WeaverPublicationStore publications() {
+        return publicationStore;
     }
 
     @Override

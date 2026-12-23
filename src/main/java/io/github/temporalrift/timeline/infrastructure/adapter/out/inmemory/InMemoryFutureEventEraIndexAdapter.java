@@ -39,7 +39,7 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     @Override
     public Optional<WeaverConnections> connections(UUID gameId, int eraNumber) {
-        return connections.find(new Era(gameId, eraNumber));
+        return connections.findForUpdate(new Era(gameId, eraNumber));
     }
 
     @Override

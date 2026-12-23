@@ -1,5 +1,8 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.kafka;
 
+import java.util.List;
+import java.util.UUID;
+
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 
@@ -37,6 +40,7 @@ import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.P
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ProbabilityStateCalculatedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ProbabilityStateRevealedOutcomeState;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ProbabilityStateRevealedPayload;
+import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainState;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ResolutionFailedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.RoundResolutionSettledPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.SpecialRejectedPayload;
@@ -92,7 +96,7 @@ interface TimelineEventWireMapper {
 
     ProbabilityStateRevealedOutcomeState toWire(ProbabilityStateRevealed.OutcomeState outcomeState);
 
-    EraResolutionCompletedPayload toWire(EraResolutionCompleted event);
+    EraResolutionCompletedPayload toWire(EraResolutionCompleted event, List<UUID> chainFactEventIds);
 
     EraTerminalResolution toWire(TerminalResolution terminalResolution);
 
@@ -128,23 +132,28 @@ interface TimelineEventWireMapper {
 
     EraOpeningPublishedPayload toWire(EraOpeningPublished event);
 
-    WeaverConnectionStatePublishedPayload toWire(WeaverConnectionStatePublished event);
+    WeaverConnectionStatePublishedPayload toWire(WeaverConnectionStatePublished event, Long connectionRevision);
 
     ForesightWritingStateChangedPayload toWire(ForesightWritingStateChanged event);
 
     ForesightReservationChangedPayload toWire(ForesightReservationChanged event);
 
-    ChainLinkThreadedPayload toWire(ChainLinkThreadedEvent event);
+    @Mapping(target = "chainId", source = "event.chainId")
+    ChainLinkThreadedPayload toWire(ChainLinkThreadedEvent event, PublicChainState chainState);
 
-    ChainLinkAddedPayload toWire(ChainLinkAddedEvent event);
+    @Mapping(target = "chainId", source = "event.chainId")
+    ChainLinkAddedPayload toWire(ChainLinkAddedEvent event, PublicChainState chainState);
 
-    ChainCompletedPayload toWire(ChainCompletedEvent event);
+    @Mapping(target = "chainId", source = "event.chainId")
+    ChainCompletedPayload toWire(ChainCompletedEvent event, PublicChainState chainState);
 
     ChainCompletedChainLink toWire(ChainCompletedEvent.ChainLinkEntry entry);
 
-    ChainBrokenPayload toWire(ChainBrokenEvent event);
+    @Mapping(target = "chainId", source = "event.chainId")
+    ChainBrokenPayload toWire(ChainBrokenEvent event, PublicChainState chainState);
 
-    ChainLinkInvalidatedPayload toWire(ChainLinkInvalidatedEvent event);
+    @Mapping(target = "chainId", source = "event.chainId")
+    ChainLinkInvalidatedPayload toWire(ChainLinkInvalidatedEvent event, PublicChainState chainState);
 
     ThreadRejectedPayload toWire(ThreadRejectedEvent event);
 
@@ -154,7 +163,8 @@ interface TimelineEventWireMapper {
 
     ChainProtectionConsumedPayload toWire(ChainProtectionConsumedEvent event);
 
-    ChainReAnchoredPayload toWire(ChainReAnchoredEvent event);
+    @Mapping(target = "chainId", source = "event.chainId")
+    ChainReAnchoredPayload toWire(ChainReAnchoredEvent event, PublicChainState chainState);
 
     CascadeCarriedForwardPayload toWire(CascadeCarriedForwardEvent event);
 

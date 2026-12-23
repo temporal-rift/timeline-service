@@ -23,6 +23,7 @@ import io.github.temporalrift.timeline.contract.RoundActionBufferPortContract;
 import io.github.temporalrift.timeline.contract.ScanEntitlementPortContract;
 import io.github.temporalrift.timeline.contract.SimulationRepositoriesContract;
 import io.github.temporalrift.timeline.contract.WeaverChainSagaRepositoryContract;
+import io.github.temporalrift.timeline.contract.WeaverPublicationContract;
 import io.github.temporalrift.timeline.domain.port.out.AggregateSnapshotPort;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.ClockOperationRepository;
@@ -39,6 +40,7 @@ import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
+import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 
 /**
  * The same contracts as the PostgreSQL-backed adapters run, against the in-memory adapters. Each test gets a fresh
@@ -58,7 +60,8 @@ class InMemoryPortContractTest
                 RoundActionBufferPortContract,
                 ScanEntitlementPortContract,
                 SimulationRepositoriesContract,
-                WeaverChainSagaRepositoryContract {
+                WeaverChainSagaRepositoryContract,
+                WeaverPublicationContract {
 
     // Deliberately not a @Configuration: the application's component scan would otherwise pick it up in every context.
     @EnableTransactionManagement
@@ -98,6 +101,7 @@ class InMemoryPortContractTest
                 InMemoryProcessedEventAdapter.class,
                 InMemoryRoundActionBufferAdapter.class,
                 InMemoryScanEntitlementAdapter.class,
+                InMemoryWeaverPublicationStore.class,
                 InMemoryWeaverChainSagaAdapter.class);
         context.refresh();
     }
@@ -210,6 +214,11 @@ class InMemoryPortContractTest
     @Override
     public EntropyDecisionRepository entropyDecisions() {
         return context.getBean(EntropyDecisionRepository.class);
+    }
+
+    @Override
+    public WeaverPublicationStore publications() {
+        return context.getBean(WeaverPublicationStore.class);
     }
 
     @Override
