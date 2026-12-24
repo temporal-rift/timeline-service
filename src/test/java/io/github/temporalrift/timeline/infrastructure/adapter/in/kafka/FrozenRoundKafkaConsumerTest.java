@@ -28,10 +28,12 @@ import org.springframework.messaging.support.MessageBuilder;
 import tools.jackson.databind.json.JsonMapper;
 
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Reservation;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.SlotTarget;
 
 class FrozenRoundKafkaConsumerTest {
     private static final ValidatorFactory VALIDATORS = Validation.buildDefaultValidatorFactory();
@@ -54,19 +56,82 @@ class FrozenRoundKafkaConsumerTest {
 
     @Test
     void cancellationTargetsOnlyTheDeclarationSlot() {
-        var request = request();
-        request.put("plans", List.of(Map.of("playerId", player, "card", card, "declaration", declaration)));
+        var request = targetedDeclaration();
         request.put("cancelledSlots", List.of(Map.of("playerId", player, "slot", "SPECIAL")));
         deliver(request);
         var capture = ArgumentCaptor.forClass(FrozenRound.class);
         verify(replay).receive(eq(new Coordinate(game, 1, 1)), capture.capture());
         var round = capture.getValue();
-        assertThat(round.actions()).hasSize(2);
-        var first = round.actions().getFirst();
+        assertThat(round.actions()).hasSize(3);
+        assertThat(round.actions().getFirst().nullifyTargets())
+                .containsExactly(new SlotTarget(player, ActionKind.SPECIAL_ACTION_PLAYED));
+        var first = round.actions().get(1);
         var last = round.actions().getLast();
         assertThat(first.cardType()).isEqualTo("PUSH");
         assertThat(last.specialAction()).isEqualTo("MOMENTUM");
         assertThat(round.cancelled()).containsExactly(last.envelopeEventId()).doesNotContain(first.envelopeEventId());
+    }
+
+    private HashMap<String, Object> targetedDeclaration() {
+        var request = request();
+        request.put(
+                "plans",
+                List.of(
+                        nullify(UUID.randomUUID(), player, "SPECIAL"),
+                        Map.of("playerId", player, "card", card, "declaration", declaration)));
+        return request;
+    }
+
+    private static Map<String, Object> nullify(UUID actor, UUID target, String slot) {
+        return Map.of(
+                "playerId",
+                actor,
+                "card",
+                Map.of(
+                        "cardInstanceId",
+                        UUID.randomUUID(),
+                        "cardType",
+                        "NULLIFY",
+                        "grade",
+                        "I",
+                        "nullifyTargets",
+                        List.of(Map.of("playerId", target, "slot", slot))));
+    }
+
+    @Test
+    void rejectsMissingSpuriousAndWrongSlotCancellations() {
+        var request = targetedDeclaration();
+        reject(request);
+        request.put("cancelledSlots", List.of(Map.of("playerId", player, "slot", "CARD")));
+        reject(request);
+        request.put("plans", List.of(Map.of("playerId", player, "card", card)));
+        reject(request);
+    }
+
+    @Test
+    void mutualNullifyStillCancelsBothCards() {
+        var other = UUID.randomUUID();
+        var request = request();
+        request.put("plans", List.of(nullify(player, other, "CARD"), nullify(other, player, "CARD")));
+        request.put(
+                "cancelledSlots",
+                List.of(Map.of("playerId", player, "slot", "CARD"), Map.of("playerId", other, "slot", "CARD")));
+        deliver(request);
+        var capture = ArgumentCaptor.forClass(FrozenRound.class);
+        verify(replay).receive(eq(new Coordinate(game, 1, 1)), capture.capture());
+        assertThat(capture.getValue().cancelled()).hasSize(2);
+    }
+
+    @Test
+    void emptySlotSelectionIsRetainedWithoutCancellingAnything() {
+        var request = request();
+        request.put("plans", List.of(nullify(UUID.randomUUID(), player, "CARD"), Map.of("playerId", player)));
+        deliver(request);
+        var capture = ArgumentCaptor.forClass(FrozenRound.class);
+        verify(replay).receive(eq(new Coordinate(game, 1, 1)), capture.capture());
+        assertThat(capture.getValue().cancelled()).isEmpty();
+        assertThat(capture.getValue().actions().getFirst().nullifyTargets())
+                .containsExactly(new SlotTarget(player, ActionKind.CARD_PLAYED));
     }
 
     @ParameterizedTest

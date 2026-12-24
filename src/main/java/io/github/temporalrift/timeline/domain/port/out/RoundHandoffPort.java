@@ -3,6 +3,7 @@ package io.github.temporalrift.timeline.domain.port.out;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 
@@ -38,6 +39,8 @@ public interface RoundHandoffPort {
 
     record Reservation(UUID catalogEventId, int catalogOutcomeIndex) {}
 
+    record SlotTarget(UUID playerId, ActionKind kind) {}
+
     /** An immutable slot of the restricted plan. The slot identity also keys the cancellation mask. */
     record BufferedAction(
             ActionKind kind,
@@ -50,7 +53,7 @@ public interface RoundHandoffPort {
             UUID sourceOutcomeId,
             UUID targetOutcomeId,
             UUID targetPlayerId,
-            List<UUID> targetPlayerIds,
+            List<SlotTarget> nullifyTargets,
             CardGrade grade,
             UUID envelopeEventId,
             ForesightMode foresightMode,
@@ -66,7 +69,7 @@ public interface RoundHandoffPort {
                 UUID sourceOutcomeId,
                 UUID targetOutcomeId,
                 UUID targetPlayerId,
-                List<UUID> targetPlayerIds,
+                List<SlotTarget> nullifyTargets,
                 CardGrade grade,
                 UUID envelopeEventId) {
             this(
@@ -80,7 +83,7 @@ public interface RoundHandoffPort {
                     sourceOutcomeId,
                     targetOutcomeId,
                     targetPlayerId,
-                    targetPlayerIds,
+                    nullifyTargets,
                     grade,
                     envelopeEventId,
                     null,
@@ -89,7 +92,7 @@ public interface RoundHandoffPort {
 
         public BufferedAction {
             targetEventIds = targetEventIds == null ? List.of() : List.copyOf(targetEventIds);
-            targetPlayerIds = targetPlayerIds == null ? List.of() : List.copyOf(targetPlayerIds);
+            nullifyTargets = nullifyTargets == null ? List.of() : List.copyOf(nullifyTargets);
         }
     }
 
@@ -97,6 +100,17 @@ public interface RoundHandoffPort {
         public FrozenRound {
             actions = List.copyOf(actions);
             cancelled = Set.copyOf(cancelled);
+        }
+
+        /** Resolve all selections simultaneously, including those from cancelled Nullify cards. */
+        public static Set<UUID> cancellationsFor(List<BufferedAction> actions) {
+            var targets = actions.stream()
+                    .flatMap(action -> action.nullifyTargets().stream())
+                    .collect(Collectors.toSet());
+            return actions.stream()
+                    .filter(action -> targets.contains(new SlotTarget(action.playerId(), action.kind())))
+                    .map(BufferedAction::envelopeEventId)
+                    .collect(Collectors.toUnmodifiableSet());
         }
     }
 

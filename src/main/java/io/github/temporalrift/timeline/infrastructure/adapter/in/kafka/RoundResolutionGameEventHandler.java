@@ -86,7 +86,7 @@ class RoundResolutionGameEventHandler {
     public void handle(Message<Object> message) {
         ingestion.accept(message, ACTION_ROUND_CLOSED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), ActionRoundClosedPayload.class);
-            if (!payload.gameId().equals(envelope.gameId())
+            if (!envelope.gameId().equals(payload.gameId())
                     || payload.eraNumber() < 1
                     || payload.roundNumber() < 1
                     || payload.roundNumber() > 3) {
@@ -96,7 +96,7 @@ class RoundResolutionGameEventHandler {
         });
         ingestion.accept(message, RESOLUTION_STARTED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), ResolutionStartedPayload.class);
-            if (!payload.gameId().equals(envelope.gameId()) || payload.eraNumber() < 1) {
+            if (!envelope.gameId().equals(payload.gameId()) || payload.eraNumber() < 1) {
                 throw new IllegalArgumentException("Invalid era resolution coordinates");
             }
             replayRoundActions.requestResolution(payload.gameId(), payload.eraNumber());

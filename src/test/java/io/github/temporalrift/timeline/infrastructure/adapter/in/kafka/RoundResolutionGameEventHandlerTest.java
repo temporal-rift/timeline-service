@@ -156,6 +156,25 @@ class RoundResolutionGameEventHandlerTest {
         then(replayRoundActions).shouldHaveNoInteractions();
     }
 
+    @Test
+    void rejectsNullGameIdWithValidEnvelope() {
+        var id = UUID.randomUUID();
+        given(processedEvents.claim(id, ACTION_ROUND_CLOSED_CONSUMER)).willReturn(true);
+        var close = new ActionRoundClosedPayload(null, 1, 1, "TIMER_EXPIRED", 0);
+        var headers = KafkaTestMessages.withHeaders(
+                new ActionRoundClosedPayload(UUID.randomUUID(), 1, 1, "TIMER_EXPIRED", 0),
+                id,
+                ACTION_ROUND_CLOSED_EVENT_TYPE,
+                1);
+        var message = MessageBuilder.<Object>withPayload(close)
+                .copyHeaders(headers.getHeaders())
+                .build();
+        assertThatThrownBy(() -> consumer.handle(message))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Invalid round close coordinates");
+        then(replayRoundActions).shouldHaveNoInteractions();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"ALL_SUBMITTED", "TIMER_EXPIRED"})
     void closeCorrelatesWithThePrivatePlan(String reason) {

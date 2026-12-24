@@ -24,7 +24,6 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -89,6 +88,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Foresigh
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Reservation;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.SlotTarget;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort.ScanEntitlement;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
@@ -1096,7 +1096,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 ROUND_NUMBER,
                 List.of(
                         specialActionBy(sealingPlayer, "SEAL", eventId, target),
-                        nullifyTargets(nullifyingPlayer, List.of(sealingPlayer))));
+                        nullifySpecials(nullifyingPlayer, List.of(sealingPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1828,7 +1828,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 ROUND_NUMBER,
                 List.of(
                         mimic(mimicPlayer, UUID.randomUUID(), UUID.randomUUID()),
-                        nullifyTargets(UUID.randomUUID(), List.of(mimicPlayer))));
+                        nullifySpecials(UUID.randomUUID(), List.of(mimicPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2113,7 +2113,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 ROUND_NUMBER,
                 List.of(
                         momentum(declarer, UUID.randomUUID(), UUID.randomUUID()),
-                        nullifyTargets(UUID.randomUUID(), position.targets(declarer))));
+                        nullifySpecials(UUID.randomUUID(), position.targets(declarer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2141,7 +2141,7 @@ class ReplayRoundActionsCommandHandlerTest {
                         momentum(declarer, eventId, a),
                         cardPlayed("PUSH", eventId, null, b),
                         cardPlayed("PUSH", eventId, null, c),
-                        nullifyTargets(UUID.randomUUID(), position.targets(declarer))));
+                        nullifySpecials(UUID.randomUUID(), position.targets(declarer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2198,7 +2198,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 List.of(
                         rally(declarer, eventId, a),
                         cardPlayed("PUSH", eventId, null, a),
-                        nullifyTargets(UUID.randomUUID(), position.targets(declarer))));
+                        nullifySpecials(UUID.randomUUID(), position.targets(declarer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2241,7 +2241,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.probabilityCeiling()).willReturn(90);
         var actions = List.of(
                 cardPlayedBy(declarer, "PUSH", eventId, null, a),
-                nullifyTargets(UUID.randomUUID(), List.of(declarer)),
+                nullifySpecials(UUID.randomUUID(), List.of(declarer)),
                 rally(declarer, eventId, a));
 
         for (var arrival : List.of(actions, actions.reversed())) {
@@ -2310,7 +2310,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 ROUND_NUMBER,
                 List.of(
                         specialActionBy(weaver, specialAction, UUID.randomUUID(), UUID.randomUUID()),
-                        nullifyTargets(UUID.randomUUID(), List.of(weaver))));
+                        nullifySpecials(UUID.randomUUID(), List.of(weaver))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3486,7 +3486,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 2,
                 List.of(
                         specialActionBy(prophet, "FORESIGHT", w.eventId(), w.o3()),
-                        nullifyTargets(UUID.randomUUID(), List.of(prophet)),
+                        nullifySpecials(UUID.randomUUID(), List.of(prophet)),
                         specialAction("ANNIHILATE", w.eventId(), w.o1())));
 
         replayAfterEarlierRounds(2);
@@ -3586,7 +3586,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 1,
                 List.of(
                         specialActionBy(prophet, "FORESIGHT", first.eventId(), first.o3()),
-                        nullifyTargets(UUID.randomUUID(), List.of(prophet))));
+                        nullifySpecials(UUID.randomUUID(), List.of(prophet))));
         givenRound(2, specialActionBy(prophet, "FORESIGHT", second.eventId(), second.o2()));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
@@ -3633,16 +3633,7 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     private void givenRound(int era, int round, List<BufferedAction> actions) {
-        var targets = actions.stream()
-                .filter(a -> "NULLIFY".equals(a.cardType()))
-                .flatMap(a -> a.targetPlayerIds().stream())
-                .toList();
-        var mask = new HashSet<UUID>();
-        for (var action : actions) {
-            if (targets.contains(action.playerId())) {
-                mask.add(action.envelopeEventId());
-            }
-        }
+        var mask = FrozenRound.cancellationsFor(actions);
         plans.put(new Coordinate(GAME_ID, era, round), Handoff.EMPTY.receive(new FrozenRound(actions, mask)));
     }
 
@@ -3664,7 +3655,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 ROUND_NUMBER,
                 List.of(
                         specialActionBy(annihilatingPlayer, "ANNIHILATE", eventId, target),
-                        nullifyTargets(nullifyingPlayer, List.of(annihilatingPlayer))));
+                        nullifySpecials(nullifyingPlayer, List.of(annihilatingPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3941,7 +3932,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 ROUND_NUMBER,
                 List.of(
                         specialActionBy(annihilatingPlayer, "ANNIHILATE", eventId, UUID.randomUUID()),
-                        nullifyTargets(UUID.randomUUID(), List.of(annihilatingPlayer))));
+                        nullifySpecials(UUID.randomUUID(), List.of(annihilatingPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -4028,7 +4019,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 ROUND_NUMBER,
                 List.of(
                         specialActionBy(cascadingPlayer, "CASCADE", eventId, target),
-                        nullifyTargets(nullifyingPlayer, List.of(cascadingPlayer))));
+                        nullifySpecials(nullifyingPlayer, List.of(cascadingPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -4509,6 +4500,14 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     private static BufferedAction nullifyTargets(UUID playerId, List<UUID> targets) {
+        return nullifyTargets(playerId, targets, ActionKind.CARD_PLAYED);
+    }
+
+    private static BufferedAction nullifySpecials(UUID playerId, List<UUID> targets) {
+        return nullifyTargets(playerId, targets, ActionKind.SPECIAL_ACTION_PLAYED);
+    }
+
+    private static BufferedAction nullifyTargets(UUID playerId, List<UUID> targets, ActionKind kind) {
         return new BufferedAction(
                 ActionKind.CARD_PLAYED,
                 "NULLIFY",
@@ -4520,7 +4519,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 null,
                 null,
                 null,
-                targets,
+                targets.stream().map(target -> new SlotTarget(target, kind)).toList(),
                 targets.size() == 1 ? CardGrade.I : CardGrade.II,
                 UUID.randomUUID());
     }

@@ -30,6 +30,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Buffered
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.SlotTarget;
 
 @DataJpaTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -94,7 +95,23 @@ class JpaRoundHandoffAdapterIT {
         var game = UUID.randomUUID();
         var key = new Coordinate(game, 1, 1);
         var scan = scanAction(List.of(UUID.randomUUID()));
-        var input = new FrozenRound(List.of(scan), Set.of(scan.envelopeEventId()));
+        var nullify = new BufferedAction(
+                ActionKind.CARD_PLAYED,
+                "NULLIFY",
+                null,
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                List.of(
+                        new SlotTarget(scan.playerId(), ActionKind.CARD_PLAYED),
+                        new SlotTarget(UUID.randomUUID(), ActionKind.SPECIAL_ACTION_PLAYED)),
+                CardGrade.II,
+                UUID.randomUUID());
+        var input = new FrozenRound(List.of(scan, nullify), Set.of(scan.envelopeEventId()));
         handoffs.save(key, handoffs.lock(key).receive(input));
         var pending = handoffs.lock(key);
         assertThat(pending.input()).isEqualTo(input);
