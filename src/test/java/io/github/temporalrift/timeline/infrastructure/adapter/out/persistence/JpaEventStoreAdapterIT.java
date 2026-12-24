@@ -21,7 +21,7 @@ import io.github.temporalrift.timeline.domain.port.out.EventStorePort;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({TestcontainersConfiguration.class, JpaEventStoreAdapter.class})
-class JpaEventStoreAdapterTest {
+class JpaEventStoreAdapterIT {
 
     @Autowired
     EventStorePort eventStore;

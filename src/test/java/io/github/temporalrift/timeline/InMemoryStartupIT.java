@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.kafka.core.KafkaTemplate;
 
-class InMemoryStartupTest {
+class InMemoryStartupIT {
 
     @Test
     @DisplayName("starts and serves REST on an ephemeral port with no DataSource and no Kafka client")

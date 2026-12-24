@@ -70,9 +70,9 @@ decision supported by consumer evidence.
 Run these commands separately with Docker available.
 
 ```sh
-mvn clean test -Dtest=OutboxOrderingTest,OutboxRelayTest,OutboxEventListenerTest,ExecutionCheckpointAssemblerTest,JpaPortContractTest,InMemoryPortContractTest
+mvn clean verify -Dtest=OutboxRelayTest,OutboxEventListenerTest,ExecutionCheckpointAssemblerTest,InMemoryPortContractTest -Dit.test=OutboxOrderingIT,JpaPortContractIT
 mvn -Poutbox-pilot dependency:tree "-Dincludes=io.namastack:*,org.springframework.modulith:*"
-mvn clean test -Poutbox-pilot -Dtest=OutboxPilotTest
+mvn clean verify -Poutbox-pilot -Dit.test=OutboxPilotIT
 ```
 
 The pilot profile adds test sources and test dependencies only. Use a clean

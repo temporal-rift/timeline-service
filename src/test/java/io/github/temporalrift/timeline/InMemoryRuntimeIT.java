@@ -22,7 +22,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 import io.github.temporalrift.timeline.domain.port.out.SourceWatermarks;
 
 /** A game played through the in-memory boundary: records in through the delivery bean, published facts out the sink. */
-class InMemoryRuntimeTest {
+class InMemoryRuntimeIT {
 
     private static final String LIFECYCLE_GROUP = "timeline-service.futureevent.game-events";
     private static final String REQUEST_GROUP = "timeline-service.futureevent.round-resolution";

@@ -42,7 +42,7 @@ import io.github.temporalrift.timeline.TimelineServiceApplication;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import(TestcontainersConfiguration.class)
-class OutboxOrderingTest {
+class OutboxOrderingIT {
     @Autowired
     OutboxEventJpaRepository repository;
 
