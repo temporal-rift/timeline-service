@@ -43,7 +43,10 @@ public record ConnectionSettlement(FutureEventEraIndexPort index, TimelineEventP
         // OutcomeApplied retains the exact eligible weights used by the draw, even across a paradox phase.
         var settled = clean ? state.settleDraw(era, events.findById(pending.eventId())) : state.settleWithoutDraw();
         var evaluations = new ArrayList<>(settled.evaluations());
-        new ProphetWriting(index, events, publisher, clock).evaluate(result).ifPresent(evaluations::add);
+        new ProphetWriting(index, events, publisher, clock)
+                .evaluate(result)
+                .or(() -> commitments.deniedWriting(result, events))
+                .ifPresent(evaluations::add);
         index.contributions(game, era)
                 .ifPresent(history -> evaluations.addAll(history.evaluate(result, events::findById)));
         var completed = new EraResolutionCompleted(

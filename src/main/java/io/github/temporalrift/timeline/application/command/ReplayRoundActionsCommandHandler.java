@@ -395,9 +395,11 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var events = new ReplayEvents(mode);
         if (!input.actions().isEmpty()) {
             replayActions(gameId, eraNumber, roundNumber, input, events, mode);
-            if (mode == ReplayMode.OBJECTIVE) {
-                events.saveContributions(gameId, eraNumber);
-            }
+        } else if (mode == ReplayMode.OBJECTIVE && roundNumber == FINAL_ROUND) {
+            events.prepareComparison(new Coordinate(gameId, eraNumber, roundNumber), input);
+        }
+        if (mode == ReplayMode.OBJECTIVE) {
+            events.saveContributions(gameId, eraNumber);
         }
         // Every round close republishes current state for entitlements earned in an earlier round, including a
         // round with no buffered actions at all.

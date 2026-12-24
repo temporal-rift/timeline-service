@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -13,6 +14,7 @@ import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation;
 import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation.Reason;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
@@ -22,6 +24,7 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRo
 /** Read the restricted commitments independently of the evaluators before publishing the era. */
 public final class ObjectiveCommitments {
     private final Set<UUID> actors = new HashSet<>();
+    private BufferedAction write;
     private final Map<UUID, BufferedAction> cancelled = new HashMap<>();
 
     public static ObjectiveCommitments read(RoundHandoffPort handoffs, UUID game, int era) {
@@ -43,6 +46,9 @@ public final class ObjectiveCommitments {
                     cancelled.putIfAbsent(action.playerId(), action);
                 } else {
                     actors.add(action.playerId());
+                    if ("FORESIGHT".equals(action.specialAction())) {
+                        write = action;
+                    }
                 }
             }
         }
@@ -56,6 +62,27 @@ public final class ObjectiveCommitments {
                         || action.foresightMode() == ForesightMode.WRITE_AND_PREVIEW;
             case null, default -> false;
         };
+    }
+
+    /** A frozen WRITE can arrive after an earlier stall or erasure prevented the writing from taking effect. */
+    Optional<ObjectiveEvaluation> deniedWriting(EraResolutionCompleted result, FutureEventRepository events) {
+        if (write == null) {
+            return Optional.empty();
+        }
+        var terminal = result.terminalResolutions().stream()
+                .filter(t -> t.eventId().equals(write.targetEventId()))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("Missing terminal for committed writing"));
+        Reason reason;
+        if (terminal.terminalState() != TerminalState.OUTCOME_APPLIED) {
+            reason = Reason.NOT_CLEAN;
+        } else if (!events.findById(write.targetEventId()).isEligible(write.targetOutcomeId())) {
+            reason = Reason.TARGET_REMOVED;
+        } else {
+            throw new IllegalStateException("Missing writing for eligible commitment");
+        }
+        return Optional.of(new ObjectiveEvaluation(
+                write.playerId(), write.targetEventId(), write.targetOutcomeId(), false, reason));
     }
 
     public void includeWriting(UUID player) {

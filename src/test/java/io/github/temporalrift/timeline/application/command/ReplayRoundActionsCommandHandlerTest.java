@@ -731,6 +731,15 @@ class ReplayRoundActionsCommandHandlerTest {
                 .containsExactly(52, 35, 13);
         assertThat(comparison.evaluate(event, true).reason()).isEqualTo(Reason.QUALIFIED);
         assertThat(history.get().phases()).hasSize(2);
+
+        var third = new Coordinate(GAME_ID, ERA_NUMBER, 3);
+        states.put(third, Handoff.EMPTY.close());
+        event.writeOutcome(leader, 1).orElseThrow();
+        given(eraIndex.writing(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new Writing(UUID.randomUUID(), id, leader, 41)));
+        handler.receive(third, new FrozenRound(List.of(), Set.of()));
+        assertThat(history.get().revision().guard()).isEqualTo(41);
+        assertThat(history.get().phases()).hasSize(2);
     }
 
     private Map<Coordinate, Handoff> rememberHandoffs() {

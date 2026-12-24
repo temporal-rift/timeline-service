@@ -37,6 +37,16 @@ class RevisionReplayTest {
     }
 
     @Test
+    void aRoundTwoRewriteKeepsEarlierMovementButCannotClaimIt() {
+        var opening = EraOpeningPublished.Event.snapshot(board(50, 35, 15));
+        var afterRoundOne = board(35, 50, 15);
+        var replay = RevisionReplay.lock(actor, target, opening, afterRoundOne);
+        assertThat(replay.references()).containsExactly(leader);
+        assertThat(replay.board()).isEqualTo(afterRoundOne.board());
+        assertThat(replay.evaluate(afterRoundOne, true).reason()).isEqualTo(Reason.NO_CONTRIBUTION);
+    }
+
+    @Test
     void personalSwingIsNecessaryAndComparisonDoesNotMutateTheRealBoard() {
         var actual = board(50, 35, 15);
         var replay = lock(actual);

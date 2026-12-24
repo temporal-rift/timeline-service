@@ -17,8 +17,11 @@ import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation;
 import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation.Reason;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
+import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
 import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
@@ -44,7 +47,9 @@ class ObjectiveCommitmentsTest {
                 null,
                 null,
                 null,
-                UUID.randomUUID());
+                UUID.randomUUID(),
+                "FORESIGHT".equals(name) ? ForesightMode.WRITE : null,
+                null);
     }
 
     private void save(int number, List<BufferedAction> actions, Set<UUID> cancelled) {
@@ -92,6 +97,42 @@ class ObjectiveCommitmentsTest {
         assertThatThrownBy(() -> commitments.verify(clean, results)).isInstanceOf(IllegalStateException.class);
         results.set(4, qualified(UUID.randomUUID()));
         assertThatThrownBy(() -> commitments.verify(clean, results)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void stalledWriteIsDeniedOnceEvenAfterRecovery() {
+        var write = action("FORESIGHT");
+        save(1, List.of(), Set.of());
+        save(2, List.of(write), Set.of());
+        save(3, List.of(), Set.of());
+        var stalled = terminal(TerminalState.STALLED);
+        var events = mock(FutureEventRepository.class);
+        var denial = ObjectiveCommitments.read(rounds, game, 1)
+                .deniedWriting(stalled, events)
+                .orElseThrow();
+        assertThat(ObjectiveCommitments.read(rounds, game, 1).verify(stalled, List.of(denial)))
+                .containsExactly(new ObjectiveEvaluation(write.playerId(), event, target, false, Reason.NOT_CLEAN));
+        save(2, List.of(write), Set.of(write.envelopeEventId()));
+        assertThat(ObjectiveCommitments.read(rounds, game, 1).deniedWriting(stalled, events))
+                .isEmpty();
+    }
+
+    @Test
+    void missingWritingOnACleanEventRequiresEvidenceOfRemoval() {
+        var write = action("FORESIGHT");
+        save(1, List.of(), Set.of());
+        save(2, List.of(write), Set.of());
+        save(3, List.of(), Set.of());
+        var events = mock(FutureEventRepository.class);
+        var resolved = mock(FutureEvent.class);
+        given(events.findById(event)).willReturn(resolved);
+        var commitments = ObjectiveCommitments.read(rounds, game, 1);
+        var clean = new EraResolutionCompleted(
+                game, 1, List.of(new TerminalResolution(event, 0, TerminalState.OUTCOME_APPLIED, UUID.randomUUID())));
+        assertThat(commitments.deniedWriting(clean, events))
+                .contains(new ObjectiveEvaluation(write.playerId(), event, target, false, Reason.TARGET_REMOVED));
+        given(resolved.isEligible(target)).willReturn(true);
+        assertThatThrownBy(() -> commitments.deniedWriting(clean, events)).isInstanceOf(IllegalStateException.class);
     }
 
     @Test
