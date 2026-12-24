@@ -65,7 +65,9 @@ class TimelineEventPublisherAdapterTest {
     void setUp() {
         adapter = new TimelineEventPublisherAdapter(
                 applicationEventPublisher, mapper, VALIDATOR_FACTORY.getValidator(), publications, chains);
-        given(publications.lock(any())).willReturn(new WeaverPublicationState());
+        var state = new WeaverPublicationState();
+        var evidence = state.evidence(1).observed(1).observed(2).observed(3);
+        given(publications.lock(any())).willReturn(state.recordEvidence(1, evidence));
     }
 
     @Test
@@ -79,12 +81,12 @@ class TimelineEventPublisherAdapterTest {
         var wire = new EraResolutionCompletedPayload(
                 gameId,
                 1,
-                null,
-                null,
-                null,
-                null,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
                 List.of(new EraTerminalResolution(UUID.randomUUID(), 0, "OUTCOME_APPLIED", UUID.randomUUID())));
-        given(mapper.toWire(domain, List.of(), null, null)).willReturn(wire);
+        given(mapper.toWire(domain, List.of(), List.of(), List.of())).willReturn(wire);
         var envelope = TimelineEventEnvelope.create(UUID.randomUUID(), "FutureEvent", gameId, 1, domain, CLOCK);
 
         adapter.publish(envelope);
@@ -96,8 +98,8 @@ class TimelineEventPublisherAdapterTest {
     void publish_emptyTerminalResolutions_rejectedBeforeOutbox() {
         var gameId = UUID.randomUUID();
         var domain = new EraResolutionCompleted(gameId, 1, List.of());
-        var wire = new EraResolutionCompletedPayload(gameId, 1, null, null, null, null, List.of());
-        given(mapper.toWire(domain, List.of(), null, null)).willReturn(wire);
+        var wire = new EraResolutionCompletedPayload(gameId, 1, List.of(), List.of(), List.of(), List.of(), List.of());
+        given(mapper.toWire(domain, List.of(), List.of(), List.of())).willReturn(wire);
         var envelope = TimelineEventEnvelope.create(UUID.randomUUID(), "FutureEvent", gameId, 1, domain, CLOCK);
 
         assertThatThrownBy(() -> adapter.publish(envelope))
@@ -114,8 +116,8 @@ class TimelineEventPublisherAdapterTest {
                 UUID.randomUUID(),
                 1,
                 List.of(new TerminalResolution(UUID.randomUUID(), 0, TerminalResolution.TerminalState.CASCADED, null)));
-        var wire = new EraResolutionCompletedPayload(null, 1, null, null, null, null, List.of());
-        given(mapper.toWire(domain, List.of(), null, null)).willReturn(wire);
+        var wire = new EraResolutionCompletedPayload(null, 1, List.of(), List.of(), List.of(), List.of(), List.of());
+        given(mapper.toWire(domain, List.of(), List.of(), List.of())).willReturn(wire);
         var envelope =
                 TimelineEventEnvelope.create(UUID.randomUUID(), "FutureEvent", UUID.randomUUID(), 1, domain, CLOCK);
 
@@ -137,12 +139,12 @@ class TimelineEventPublisherAdapterTest {
         var wire = new EraResolutionCompletedPayload(
                 gameId,
                 1,
-                null,
-                null,
-                null,
-                null,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
                 List.of(new EraTerminalResolution(null, 0, "OUTCOME_APPLIED", UUID.randomUUID())));
-        given(mapper.toWire(domain, List.of(), null, null)).willReturn(wire);
+        given(mapper.toWire(domain, List.of(), List.of(), List.of())).willReturn(wire);
         var envelope = TimelineEventEnvelope.create(UUID.randomUUID(), "FutureEvent", gameId, 1, domain, CLOCK);
 
         assertThatThrownBy(() -> adapter.publish(envelope))

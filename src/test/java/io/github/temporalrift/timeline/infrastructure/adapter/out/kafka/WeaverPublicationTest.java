@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.kafka;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 
@@ -96,9 +97,16 @@ class WeaverPublicationTest {
     @Test
     void incompleteHistoryCannotAttestToEmptyEvidence() {
         publisher.roundReplayed(game, 2, 3);
-        var barrier = close();
-        assertThat(barrier.actionFactEventIds()).isNull();
-        assertThat(barrier.mimicCopyEventIds()).isNull();
+        assertThatThrownBy(this::close)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("all rounds");
+        assertThat(sent).isEmpty();
+    }
+
+    private void replayRounds() {
+        for (int round = 1; round <= 3; round++) {
+            publisher.roundReplayed(game, 2, round);
+        }
     }
 
     @Test
@@ -133,6 +141,7 @@ class WeaverPublicationTest {
         send(new ChainLinkInvalidatedEvent(game, 2, id, actor, event, moved, 0, InvalidationCause.GAME_ENDED));
         assertThat(((ChainLinkInvalidatedPayload) sent.getLast()).chainState().pendingLink())
                 .isNull();
+        replayRounds();
         assertThat(close().chainFactEventIds()).isEmpty();
     }
 
@@ -165,6 +174,7 @@ class WeaverPublicationTest {
                         new ChainCompletedEvent.ChainLinkEntry(event, outcome, 2))));
         assertThat(((ChainCompletedPayload) sent.getLast()).chainState()).isEqualTo(snapshot);
         assertThat(snapshot.confirmedEventIds()).containsExactly(first.eventId(), event);
+        replayRounds();
         var manifest = close().chainFactEventIds();
         assertThat(manifest).containsExactly(added, completed);
         assertThat(close().chainFactEventIds()).isEqualTo(manifest);
@@ -180,6 +190,7 @@ class WeaverPublicationTest {
         var broken = send(new ChainBrokenEvent(game, 2, id, actor, UUID.randomUUID(), 0));
         assertThat(((ChainBrokenPayload) sent.getLast()).chainState().revision())
                 .isEqualTo(2);
+        replayRounds();
         assertThat(close().chainFactEventIds()).containsExactly(cleared, broken);
     }
 

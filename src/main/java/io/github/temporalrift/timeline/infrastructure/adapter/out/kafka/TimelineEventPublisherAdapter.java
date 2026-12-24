@@ -158,15 +158,13 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
     }
 
     private EraResolutionCompletedPayload close(EraResolutionCompleted event) {
-        var state = publications.lock(event.gameId()).close(event.eraNumber());
-        publications.save(event.gameId(), state);
+        var state = publications.lock(event.gameId());
         var evidence = state.evidence(event.eraNumber());
-        // A rolling upgrade may have missed earlier rounds. Only attest to a fully observed era.
-        return mapper.toWire(
-                event,
-                state.manifest(event.eraNumber()),
-                evidence.complete() ? evidence.actions() : null,
-                evidence.complete() ? evidence.copies() : null);
+        if (!evidence.complete()) {
+            throw new IllegalStateException("Cannot close an era before all rounds have been replayed");
+        }
+        publications.save(event.gameId(), state.close(event.eraNumber()));
+        return mapper.toWire(event, state.manifest(event.eraNumber()), evidence.actions(), evidence.copies());
     }
 
     private long revision(WeaverConnectionStatePublished event) {

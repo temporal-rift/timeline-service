@@ -396,7 +396,6 @@ class ParadoxResolutionSagaImpl {
                     new ParadoxCascaded(
                             phase.gameId(),
                             phase.eraNumber(),
-                            persistingIds.getFirst(),
                             persistingIds,
                             affectedEventId,
                             futureEvent.outcomes(),
