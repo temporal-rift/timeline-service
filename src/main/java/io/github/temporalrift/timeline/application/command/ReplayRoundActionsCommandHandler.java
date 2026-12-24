@@ -420,6 +420,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         if (mode == ReplayMode.OBJECTIVE) {
             events.connections = eraIndex.connections(gameId, eraNumber)
                     .orElseThrow(() -> new IllegalStateException("Missing Weaver state during round replay"));
+            submitted.stream()
+                    .filter(action -> isSpecial(action, SPECIAL_ACTION_ANNIHILATE) && !sorted.contains(action))
+                    .forEach(action ->
+                            events.removal(action, null, cancelled.contains(action.envelopeEventId()), false));
         }
         var original = events.connections;
         if (mode == ReplayMode.OBJECTIVE && roundNumber == 1) {
@@ -538,23 +542,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         }
 
         var tookEffectEnvelopeIds = new HashSet<UUID>();
-        effectsByEvent.forEach((eventId, effects) -> events.find(eventId).ifPresent(futureEvent -> {
-            var before = futureEvent.outcomes();
-            var gains = applySimultaneously(futureEvent, effects, tookEffectEnvelopeIds);
-            if (mode == ReplayMode.OBJECTIVE) {
-                var trace = new ArrayList<EraContributions.Effect>();
-                for (int i = 0; i < effects.size(); i++) {
-                    var effect = effects.get(i);
-                    var owner = byEnvelopeId.get(effect.envelopeEventId());
-                    trace.add(effect.attributedTo(owner, gains.get(i)));
-                }
-                events.phases.add(new EraContributions.Phase(eventId, roundNumber, false, before, trace));
-            }
-            if (mode == ReplayMode.OBJECTIVE && roundNumber == FINAL_ROUND) {
-                new FulfillmentGuard(eraIndex, futureEvents, rules).afterShifts(gameId, eraNumber, futureEvent, before);
-            }
-            events.shifted.add(eventId);
-        }));
+        var round = new Coordinate(gameId, eraNumber, roundNumber);
+        effectsByEvent.forEach((eventId, effects) -> events.find(eventId)
+                .ifPresent(futureEvent ->
+                        events.applyPhase(round, futureEvent, effects, byEnvelopeId, tookEffectEnvelopeIds)));
 
         applyTier(
                 sorted,
@@ -1502,6 +1493,31 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         private final List<ObjectiveEvaluation> removalEvaluations = new ArrayList<>();
         private final List<EraContributions.Phase> phases = new ArrayList<>();
 
+        private void applyPhase(
+                Coordinate round,
+                FutureEvent futureEvent,
+                List<RoundEffect> effects,
+                Map<UUID, BufferedAction> byEnvelopeId,
+                Set<UUID> tookEffectEnvelopeIds) {
+            var eventId = futureEvent.id();
+            var before = futureEvent.outcomes();
+            var gains = applySimultaneously(futureEvent, effects, tookEffectEnvelopeIds);
+            if (mode == ReplayMode.OBJECTIVE) {
+                var trace = new ArrayList<EraContributions.Effect>();
+                for (int i = 0; i < effects.size(); i++) {
+                    var effect = effects.get(i);
+                    var owner = byEnvelopeId.get(effect.envelopeEventId());
+                    trace.add(effect.attributedTo(owner, gains.get(i)));
+                }
+                phases.add(new EraContributions.Phase(eventId, round.roundNumber(), false, before, trace));
+            }
+            if (mode == ReplayMode.OBJECTIVE && round.roundNumber() == FINAL_ROUND) {
+                new FulfillmentGuard(eraIndex, futureEvents, rules)
+                        .afterShifts(round.gameId(), round.eraNumber(), futureEvent, before);
+            }
+            shifted.add(eventId);
+        }
+
         private void campaign(Coordinate round, BufferedAction action, boolean cancelled) {
             var opening = eraIndex.opening(round.gameId(), round.eraNumber()).orElseThrow();
             int weight = opening.events().stream()
@@ -1527,7 +1543,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 reason = Reason.INFEASIBLE;
             } else if (fact != null && fact.blockedByChainProtection()) {
                 reason = Reason.BLOCKED;
-            } else if (fact == null || !fact.erased()) {
+            } else if (fact == null) {
+                reason = Reason.NOT_CLEAN;
+            } else if (!fact.erased()) {
                 reason = Reason.TARGET_REMOVED;
             } else {
                 reason = Boolean.TRUE.equals(fact.wasSoleLeading()) ? Reason.QUALIFIED : Reason.NOT_SOLE_LEADER;

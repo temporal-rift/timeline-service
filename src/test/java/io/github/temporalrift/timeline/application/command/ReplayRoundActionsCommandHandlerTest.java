@@ -55,6 +55,7 @@ import io.github.temporalrift.timeline.domain.event.ForesightReservationChanged;
 import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
+import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation.Reason;
 import io.github.temporalrift.timeline.domain.event.OutcomeAnnihilated;
 import io.github.temporalrift.timeline.domain.event.OutcomeWritten;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
@@ -291,6 +292,25 @@ class ReplayRoundActionsCommandHandlerTest {
                         eq(ERA_NUMBER),
                         argThat(state -> state.tapestry() == TapestryState.SPENT
                                 && state.pending().outcomeId().equals(x)));
+    }
+
+    @Test
+    void stalledErasureStillReportsTheCommitment() {
+        var id = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var event = drafted(id, outcome(target, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
+        event.markStalled();
+        var key = objectiveSecondRound(event);
+        var attempt = specialAction("ANNIHILATE", id, target);
+        handler.receive(key, new FrozenRound(List.of(attempt), Set.of()));
+
+        var trace = ArgumentCaptor.forClass(EraContributions.class);
+        then(eraIndex).should().saveContributions(eq(GAME_ID), eq(ERA_NUMBER), trace.capture());
+        assertThat(trace.getValue().removals()).singleElement().satisfies(evaluation -> {
+            assertThat(evaluation.playerId()).isEqualTo(attempt.playerId());
+            assertThat(evaluation.reason()).isEqualTo(Reason.NOT_CLEAN);
+        });
+        assertThat(probabilityOf(event, target)).isEqualTo(50);
     }
 
     @Test
@@ -785,6 +805,40 @@ class ReplayRoundActionsCommandHandlerTest {
         var amplify = playerTargetedCard(UUID.randomUUID(), "AMPLIFY", CardGrade.II, actor, null);
         receiveClosedRound(new FrozenRound(List.of(amplify, rally(actor, eventId, y), push), Set.of()));
         assertThat(probabilityOf(event, y)).isEqualTo(60);
+    }
+
+    @Test
+    void objectiveRallyCannotCreditAnAllyWhenThePersonalPushIsCancelled() {
+        var id = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var event = drafted(id, outcome(target, 40), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 30));
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(
+                        GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of())));
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 2))).willReturn(Handoff.EMPTY);
+        given(futureEvents.findById(id)).willReturn(event);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        given(rules.rallyMultiplier()).willReturn(1.5);
+        var own = cardPlayedByGraded(actor, "PUSH", CardGrade.I, id, null, target);
+        var ally = cardPlayedByGraded(UUID.randomUUID(), "PUSH", CardGrade.I, id, null, target);
+        handler.receive(
+                key, new FrozenRound(List.of(own, rally(actor, id, target), ally), Set.of(own.envelopeEventId())));
+
+        var trace = ArgumentCaptor.forClass(EraContributions.class);
+        then(eraIndex).should().saveContributions(eq(GAME_ID), eq(ERA_NUMBER), trace.capture());
+        assertThat(probabilityOf(event, target)).isEqualTo(55);
+        assertThat(trace.getValue().phases().getFirst().effects())
+                .singleElement()
+                .satisfies(effect -> {
+                    assertThat(effect.player()).isEqualTo(ally.playerId());
+                    assertThat(effect.gain()).isEqualTo(15);
+                });
     }
 
     @Test

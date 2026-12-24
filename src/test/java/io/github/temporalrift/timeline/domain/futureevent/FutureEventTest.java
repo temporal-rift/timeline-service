@@ -1623,7 +1623,8 @@ class FutureEventTest {
         for (var order : List.of(List.of(push, suppress), List.of(suppress, push))) {
             var event = drafted(UUID.randomUUID(), a, b, c);
             var result = event.applySimultaneousShifts(order, 0, 90);
-            assertThat(result.directGains()).containsExactlyInAnyOrder(20, 0);
+            assertThat(result.directGains())
+                    .containsExactlyElementsOf(order.getFirst() == push ? List.of(20, 0) : List.of(0, 20));
 
             assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(50, 30, 20);
         }
@@ -1640,7 +1641,8 @@ class FutureEventTest {
         for (var order : List.of(List.of(push, suppress), List.of(suppress, push))) {
             var event = drafted(UUID.randomUUID(), a, b, c);
             var result = event.applySimultaneousShifts(order, 0, 90);
-            assertThat(result.directGains()).containsExactlyInAnyOrder(10, 0);
+            assertThat(result.directGains())
+                    .containsExactlyElementsOf(order.getFirst() == push ? List.of(10, 0) : List.of(0, 10));
 
             // PUSH alone can only add 10 below the 90 ceiling; SUPPRESS alone removes 20.
             assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(70, 18, 12);

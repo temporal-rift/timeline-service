@@ -103,15 +103,13 @@ public record EraContributions(List<Campaign> campaigns, List<ObjectiveEvaluatio
 
     public EraContributions append(
             List<Campaign> declarations, List<ObjectiveEvaluation> attempts, List<Phase> shifts) {
-        var current = new ArrayList<>(removals);
-        for (var attempt : attempts) {
-            // An infeasible attempt can be refunded and replaced in a later round.
-            current.removeIf(previous -> previous.playerId().equals(attempt.playerId()));
-            current.add(attempt);
+        if (!attempts.isEmpty() && !removals.isEmpty()) {
+            throw new IllegalStateException("Erasure attempts already recorded for round two");
         }
         var history = new ArrayList<>(phases);
         history.addAll(shifts);
-        return new EraContributions(declarations.isEmpty() ? campaigns : declarations, current, history);
+        return new EraContributions(
+                declarations.isEmpty() ? campaigns : declarations, attempts.isEmpty() ? removals : attempts, history);
     }
 
     public List<ObjectiveEvaluation> evaluate(EraResolutionCompleted result, Function<UUID, FutureEvent> events) {

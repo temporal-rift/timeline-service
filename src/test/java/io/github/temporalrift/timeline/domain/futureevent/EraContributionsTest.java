@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.domain.futureevent;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import java.util.UUID;
@@ -99,18 +100,22 @@ class EraContributionsTest {
     }
 
     @Test
-    void refundedAttemptCanBeReplacedAndThePrivateTraceSurvivesPersistence() {
+    void refundPreservesTheAttemptAndPrivateTraceAcrossLaterPhasesAndReload() {
         var refused = new ObjectiveEvaluation(actor, event, target, false, Reason.INFEASIBLE);
-        var accepted = new ObjectiveEvaluation(actor, event, other, true, Reason.QUALIFIED);
         var shift = phase(actor, Origin.ORDINARY, new ProbabilityShift.Push(target), 10);
         var history = EraContributions.EMPTY
-                .append(List.of(), List.of(refused), List.of(shift))
-                .append(List.of(), List.of(accepted), List.of());
+                .append(List.of(), List.of(refused), List.of())
+                .append(List.of(), List.of(), List.of(shift));
         var mapper = JsonMapper.builder().build();
         var restored = mapper.readValue(mapper.writeValueAsString(history), EraContributions.class);
 
         assertThat(restored).isEqualTo(history);
         assertThat(restored.evaluate(terminal(TerminalState.OUTCOME_APPLIED), _ -> null))
-                .containsExactly(accepted);
+                .containsExactly(refused);
+        List<Campaign> declarations = List.of();
+        List<Phase> phases = List.of();
+        var retry = List.of(refused);
+        assertThatThrownBy(() -> restored.append(declarations, retry, phases))
+                .isInstanceOf(IllegalStateException.class);
     }
 }

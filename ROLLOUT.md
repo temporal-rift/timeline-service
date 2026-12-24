@@ -37,7 +37,8 @@ campaign credit. Opposing effects can still erase the required final gain.
 An Eraser qualifies only by removing the sole positive eligible leader
 immediately before erasure on an event that reaches a clean draw. A tie,
 blocked or cancelled play, infeasible removal or automatic repeat earns
-no mark. An infeasible attempt can be replaced after its refund.
+no mark. An infeasible attempt restores the spend. The attempt remains
+recorded and the round-two window stays closed.
 
 The private phase history and the opening belong to the same era. Restore
 them together. Only the resulting evaluations travel on the closure event.
