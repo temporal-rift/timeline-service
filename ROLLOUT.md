@@ -23,6 +23,26 @@ Each era needs receipts for all three rounds. A retry skips settled rounds.
 If a receipt is missing, keep the affected game isolated and recover its
 consistent state from the original release. Never synthesize empty receipts.
 
+## Verify personal objective credit
+
+The era opening fixes the Activist's reference weight before Momentum.
+At a clean draw the declared branch must remain eligible and gain at least
+one grade-I Push over that reference. The Activist must also have moved it
+with a personal Push or a Swing into that branch, including a reactive Push.
+Measure movement against the phase opening after inversion, redirection,
+multipliers and bounds. An ally's Amplify leaves ownership with the card
+player. Thread, Mimic, Momentum and indirect redistribution grant no personal
+campaign credit. Opposing effects can still erase the required final gain.
+
+An Eraser qualifies only by removing the sole positive eligible leader
+immediately before erasure on an event that reaches a clean draw. A tie,
+blocked or cancelled play, infeasible removal or automatic repeat earns
+no mark. An infeasible attempt restores the spend. The attempt remains
+recorded and the round-two window stays closed.
+
+The private phase history and the opening belong to the same era. Restore
+them together. Only the resulting evaluations travel on the closure event.
+
 ## Drain before simulation cleanup
 
 Pause writers and timers and finish active transactions. Save offsets and

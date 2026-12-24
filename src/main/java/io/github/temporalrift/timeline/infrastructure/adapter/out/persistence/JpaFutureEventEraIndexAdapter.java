@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
@@ -47,6 +48,23 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
         int count = objectives.saveConnections(gameId, eraNumber, mapper.writeValueAsString(state));
         if (count != 1) {
             throw new IllegalStateException("Cannot update connections outside an open era");
+        }
+    }
+
+    @Override
+    public Optional<EraContributions> contributions(UUID gameId, int eraNumber) {
+        objectives.lockEra(gameId, eraNumber);
+        return objectives
+                .findByGameIdAndEraNumber(gameId, eraNumber, ObjectiveEraJpaRepository.Contributions.class)
+                .map(ObjectiveEraJpaRepository.Contributions::contributions)
+                .map(json -> mapper.readValue(json, EraContributions.class));
+    }
+
+    @Override
+    public void saveContributions(UUID gameId, int eraNumber, EraContributions state) {
+        int count = objectives.saveContributions(gameId, eraNumber, mapper.writeValueAsString(state));
+        if (count != 1) {
+            throw new IllegalStateException("Cannot update contributions outside an open era");
         }
     }
 

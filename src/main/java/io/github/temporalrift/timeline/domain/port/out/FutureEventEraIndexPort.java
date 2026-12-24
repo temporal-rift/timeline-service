@@ -6,6 +6,7 @@ import java.util.UUID;
 
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 /**
@@ -30,6 +31,10 @@ public interface FutureEventEraIndexPort {
     Optional<WeaverConnections> connections(UUID gameId, int eraNumber);
 
     void saveConnections(UUID gameId, int eraNumber, WeaverConnections state);
+
+    Optional<EraContributions> contributions(UUID gameId, int eraNumber);
+
+    void saveContributions(UUID gameId, int eraNumber, EraContributions state);
 
     record Writing(UUID playerId, UUID eventId, UUID outcomeId, Integer highMinimum, boolean voided) {
         public Writing(UUID playerId, UUID eventId, UUID outcomeId, Integer highMinimum) {

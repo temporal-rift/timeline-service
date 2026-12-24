@@ -47,6 +47,7 @@ import io.github.temporalrift.timeline.domain.event.ParadoxResolved;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.event.WeaverChainStarted;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
+import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
 import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.futureevent.ParadoxType;
@@ -1519,6 +1520,12 @@ class ParadoxResolutionSagaImplTest {
         given(probabilityRules.probabilityCeiling()).willReturn(90);
         saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, push);
         assertThat(event.resolved()).isTrue();
+        var trace = ArgumentCaptor.forClass(EraContributions.class);
+        then(eraIndex).should().saveContributions(eq(GAME_ID), eq(ERA_NUMBER), trace.capture());
+        var reactive = trace.getValue().phases().getFirst();
+        assertThat(reactive.reactive()).isTrue();
+        assertThat(reactive.effects().getFirst().player()).isEqualTo(push.playerId());
+        assertThat(reactive.effects().getFirst().gain()).isEqualTo(10);
         then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
     }
 

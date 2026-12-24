@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
@@ -26,6 +27,7 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
         writings = database.table("objective_writing");
         reservations = database.table("objective_reservation");
         connections = database.table("objective_connections");
+        contributions = database.table("objective_contributions");
         settlements = database.table("objective_settlement");
     }
 
@@ -36,6 +38,21 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
     private final Table<Era, Writing> writings;
     private final Table<Era, Reservation> reservations;
     private final Table<Era, WeaverConnections> connections;
+    private final Table<Era, EraContributions> contributions;
+
+    @Override
+    public Optional<EraContributions> contributions(UUID gameId, int eraNumber) {
+        return contributions.findForUpdate(new Era(gameId, eraNumber));
+    }
+
+    @Override
+    public void saveContributions(UUID gameId, int eraNumber, EraContributions state) {
+        var key = new Era(gameId, eraNumber);
+        if (openings.findForUpdate(key).isEmpty() || settlements.find(key).isPresent()) {
+            throw new IllegalStateException("Cannot update contributions outside an open era");
+        }
+        contributions.put(key, state);
+    }
 
     @Override
     public Optional<WeaverConnections> connections(UUID gameId, int eraNumber) {

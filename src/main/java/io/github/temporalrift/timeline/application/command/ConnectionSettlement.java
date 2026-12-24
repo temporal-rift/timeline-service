@@ -41,6 +41,8 @@ public record ConnectionSettlement(FutureEventEraIndexPort index, TimelineEventP
         save(game, era, state, settled.state());
         var evaluations = new ArrayList<>(settled.evaluations());
         new ProphetWriting(index, events, publisher, clock).evaluate(result).ifPresent(evaluations::add);
+        index.contributions(game, era)
+                .ifPresent(history -> evaluations.addAll(history.evaluate(result, events::findById)));
         var completed = new EraResolutionCompleted(game, era, result.terminalResolutions(), evaluations);
         index.complete(completed);
         return completed;

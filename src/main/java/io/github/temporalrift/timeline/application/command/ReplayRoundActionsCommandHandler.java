@@ -32,6 +32,8 @@ import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
+import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation;
+import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation.Reason;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
 import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
@@ -39,6 +41,7 @@ import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
+import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.futureevent.ErasureRedistribution;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEventNotFoundException;
@@ -391,6 +394,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var events = new ReplayEvents(mode);
         if (!input.actions().isEmpty()) {
             replayActions(gameId, eraNumber, roundNumber, input, events, mode);
+            if (mode == ReplayMode.OBJECTIVE) {
+                events.saveContributions(gameId, eraNumber);
+            }
         }
         // Every round close republishes current state for entitlements earned in an earlier round, including a
         // round with no buffered actions at all.
@@ -414,8 +420,18 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         if (mode == ReplayMode.OBJECTIVE) {
             events.connections = eraIndex.connections(gameId, eraNumber)
                     .orElseThrow(() -> new IllegalStateException("Missing Weaver state during round replay"));
+            submitted.stream()
+                    .filter(action -> isSpecial(action, SPECIAL_ACTION_ANNIHILATE) && !sorted.contains(action))
+                    .forEach(action ->
+                            events.removal(action, null, cancelled.contains(action.envelopeEventId()), false));
         }
         var original = events.connections;
+        if (mode == ReplayMode.OBJECTIVE && roundNumber == 1) {
+            submitted.stream()
+                    .filter(ReplayRoundActionsCommandHandler::isDeclaration)
+                    .forEach(action ->
+                            events.campaign(coordinate, action, cancelled.contains(action.envelopeEventId())));
+        }
         if (roundNumber == 1) {
             applyTier(
                     sorted,
@@ -526,14 +542,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         }
 
         var tookEffectEnvelopeIds = new HashSet<UUID>();
-        effectsByEvent.forEach((eventId, effects) -> events.find(eventId).ifPresent(futureEvent -> {
-            var before = futureEvent.outcomes();
-            applySimultaneously(futureEvent, effects, tookEffectEnvelopeIds);
-            if (mode == ReplayMode.OBJECTIVE && roundNumber == FINAL_ROUND) {
-                new FulfillmentGuard(eraIndex, futureEvents, rules).afterShifts(gameId, eraNumber, futureEvent, before);
-            }
-            events.shifted.add(eventId);
-        }));
+        var round = new Coordinate(gameId, eraNumber, roundNumber);
+        effectsByEvent.forEach((eventId, effects) -> events.find(eventId)
+                .ifPresent(futureEvent ->
+                        events.applyPhase(round, futureEvent, effects, byEnvelopeId, tookEffectEnvelopeIds)));
 
         applyTier(
                 sorted,
@@ -856,6 +868,15 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 .forEach((eventId, actions) -> events.find(eventId)
                         .ifPresent(futureEvent -> rejectedActions.addAll(annihilateTogether(
                                 gameId, eraNumber, roundNumber, eventId, futureEvent, actions, events))));
+        if (events.mode == ReplayMode.OBJECTIVE) {
+            sorted.stream()
+                    .filter(action -> isSpecial(action, SPECIAL_ACTION_ANNIHILATE))
+                    .forEach(action -> events.removal(
+                            action,
+                            resolutions.get(action),
+                            cancelled.contains(action.envelopeEventId()),
+                            rejectedActions.contains(action)));
+        }
         resolutions.entrySet().stream()
                 .filter(entry -> !rejectedActions.contains(entry.getKey()))
                 .map(Map.Entry::getValue)
@@ -1263,25 +1284,6 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     }
 
     /**
-     * Resolves every same-round effect on one event at once and persists the result. A card took effect when its
-     * own effect against the round's starting weights moved them — a seal-blocked or fully clamped shift did not.
-     */
-    private void applySimultaneously(
-            FutureEvent futureEvent, List<RoundEffect> effects, Set<UUID> tookEffectEnvelopeIds) {
-        var result = futureEvent.applySimultaneousShifts(
-                effects.stream().map(RoundEffect::shift).toList(),
-                rules.probabilityFloor(),
-                rules.probabilityCeiling());
-        result.events().forEach(event -> futureEvents.append(futureEvent.id(), event));
-        for (int i = 0; i < effects.size(); i++) {
-            var envelopeEventId = effects.get(i).envelopeEventId();
-            if (envelopeEventId != null && result.movedAlone().get(i)) {
-                tookEffectEnvelopeIds.add(envelopeEventId);
-            }
-        }
-    }
-
-    /**
      * Advances cyclically through the event's declared outcome order. A sealed outcome remains selectable so the
      * aggregate's ordinary blocked-shift handling leaves weights unchanged; annihilated outcomes never receive a
      * redirected shift. Returning the submitted destination means REDIRECT is a no-op if there is no alternative.
@@ -1467,6 +1469,102 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private final class ReplayEvents {
         private final ReplayMode mode;
         private WeaverConnections connections;
+        private final List<EraContributions.Campaign> campaigns = new ArrayList<>();
+        private final List<ObjectiveEvaluation> removalEvaluations = new ArrayList<>();
+        private final List<EraContributions.Phase> phases = new ArrayList<>();
+
+        /**
+         * Resolves every same-round effect on one event at once and persists the result. A card took effect when its
+         * own effect against the round's starting weights moved them — a seal-blocked or fully clamped shift did not.
+         */
+        private List<Integer> applySimultaneously(
+                FutureEvent futureEvent, List<RoundEffect> effects, Set<UUID> tookEffectEnvelopeIds) {
+            var result = futureEvent.applySimultaneousShifts(
+                    effects.stream().map(RoundEffect::shift).toList(),
+                    rules.probabilityFloor(),
+                    rules.probabilityCeiling());
+            result.events().forEach(event -> futureEvents.append(futureEvent.id(), event));
+            for (int i = 0; i < effects.size(); i++) {
+                var envelopeEventId = effects.get(i).envelopeEventId();
+                if (envelopeEventId != null && result.movedAlone().get(i)) {
+                    tookEffectEnvelopeIds.add(envelopeEventId);
+                }
+            }
+            return result.directGains();
+        }
+
+        private void applyPhase(
+                Coordinate round,
+                FutureEvent futureEvent,
+                List<RoundEffect> effects,
+                Map<UUID, BufferedAction> byEnvelopeId,
+                Set<UUID> tookEffectEnvelopeIds) {
+            var eventId = futureEvent.id();
+            var before = futureEvent.outcomes();
+            var gains = applySimultaneously(futureEvent, effects, tookEffectEnvelopeIds);
+            if (mode == ReplayMode.OBJECTIVE) {
+                var trace = new ArrayList<EraContributions.Effect>();
+                for (int i = 0; i < effects.size(); i++) {
+                    var effect = effects.get(i);
+                    var owner = byEnvelopeId.get(effect.envelopeEventId());
+                    trace.add(effect.attributedTo(owner, gains.get(i)));
+                }
+                phases.add(new EraContributions.Phase(eventId, round.roundNumber(), false, before, trace));
+            }
+            if (mode == ReplayMode.OBJECTIVE && round.roundNumber() == FINAL_ROUND) {
+                new FulfillmentGuard(eraIndex, futureEvents, rules)
+                        .afterShifts(round.gameId(), round.eraNumber(), futureEvent, before);
+            }
+            shifted.add(eventId);
+        }
+
+        private void campaign(Coordinate round, BufferedAction action, boolean cancelled) {
+            var opening = eraIndex.opening(round.gameId(), round.eraNumber()).orElseThrow();
+            int weight = opening.events().stream()
+                    .filter(event -> event.eventId().equals(action.targetEventId()))
+                    .flatMap(event -> event.outcomes().stream())
+                    .filter(branch -> branch.eligible() && branch.outcomeId().equals(action.targetOutcomeId()))
+                    .mapToInt(EraOpeningPublished.Branch::weight)
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("Invalid campaign target"));
+            campaigns.add(new EraContributions.Campaign(
+                    action.playerId(),
+                    action.targetEventId(),
+                    action.targetOutcomeId(),
+                    weight + rules.pushShift(CardGrade.I),
+                    cancelled));
+        }
+
+        private void removal(BufferedAction action, AnnihilationResolved fact, boolean cancelled, boolean rejected) {
+            Reason reason;
+            if (cancelled) {
+                reason = Reason.CANCELLED;
+            } else if (rejected) {
+                reason = Reason.INFEASIBLE;
+            } else if (fact != null && fact.blockedByChainProtection()) {
+                reason = Reason.BLOCKED;
+            } else if (fact == null) {
+                reason = Reason.NOT_CLEAN;
+            } else if (!fact.erased()) {
+                reason = Reason.TARGET_REMOVED;
+            } else {
+                reason = Boolean.TRUE.equals(fact.wasSoleLeading()) ? Reason.QUALIFIED : Reason.NOT_SOLE_LEADER;
+            }
+            removalEvaluations.add(new ObjectiveEvaluation(
+                    action.playerId(),
+                    action.targetEventId(),
+                    action.targetOutcomeId(),
+                    reason == Reason.QUALIFIED,
+                    reason));
+        }
+
+        private void saveContributions(UUID game, int era) {
+            if (campaigns.isEmpty() && removalEvaluations.isEmpty() && phases.isEmpty()) {
+                return;
+            }
+            var history = eraIndex.contributions(game, era).orElse(EraContributions.EMPTY);
+            eraIndex.saveContributions(game, era, history.append(campaigns, removalEvaluations, phases));
+        }
 
         private void armTapestry(Coordinate round, BufferedAction action) {
             if (connections.tapestryUsed()) {
@@ -1619,5 +1717,21 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private record CorruptCorrelation(UUID corruptingPlayerId) {}
 
     /** One effect of the simultaneous tier, with a submission ID when its result feeds an action fact. */
-    private record RoundEffect(UUID envelopeEventId, SimultaneousShift shift) {}
+    private record RoundEffect(UUID envelopeEventId, SimultaneousShift shift) {
+        EraContributions.Effect attributedTo(BufferedAction owner, int gain) {
+            var origin = switch (owner.specialAction()) {
+                case SPECIAL_ACTION_THREAD -> EraContributions.Origin.THREAD;
+                case SPECIAL_ACTION_MIMIC -> EraContributions.Origin.MIMIC;
+                case null, default -> EraContributions.Origin.ORDINARY;
+            };
+            return EraContributions.Effect.of(
+                    envelopeEventId,
+                    owner.playerId(),
+                    origin,
+                    owner.sourceOutcomeId(),
+                    owner.targetOutcomeId(),
+                    shift,
+                    gain);
+        }
+    }
 }

@@ -13,6 +13,8 @@ interface ObjectiveEraJpaRepository extends Repository<ObjectiveEraEntity, Objec
 
     record Connections(String connections) {}
 
+    record Contributions(String contributions) {}
+
     record Settlement(String settlement) {}
 
     record Writing(String writing) {}
@@ -41,6 +43,14 @@ interface ObjectiveEraJpaRepository extends Repository<ObjectiveEraEntity, Objec
             where era.gameId = :gameId and era.eraNumber = :eraNumber and era.settlement is null
             """)
     int saveConnections(UUID gameId, int eraNumber, String connections);
+
+    @Modifying
+    @Transactional
+    @Query("""
+            update ObjectiveEraEntity era set era.contributions = :contributions
+            where era.gameId = :gameId and era.eraNumber = :eraNumber and era.settlement is null
+            """)
+    int saveContributions(UUID gameId, int eraNumber, String contributions);
 
     @Modifying
     @Transactional

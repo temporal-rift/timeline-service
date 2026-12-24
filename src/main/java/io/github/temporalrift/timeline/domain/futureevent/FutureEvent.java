@@ -290,10 +290,12 @@ public final class FutureEvent {
         var countedCollides = new HashSet<Set<UUID>>();
         var equalizedPairs = new ArrayList<CollidedPair>();
         var movedAlone = new ArrayList<Boolean>();
+        var directGains = new ArrayList<Integer>();
         for (var simultaneous : shifts) {
             var scratch = new FutureEvent(id, start, null, stalled, collidedPairs, writtenOutcome, erasures);
             var aloneResult = scratch.applyShift(simultaneous.shift(), simultaneous.magnitude(), floor, ceiling);
             movedAlone.add(!scratch.outcomes.equals(start));
+            directGains.add(directGain(simultaneous.shift(), scratch));
             if (simultaneous.shift() instanceof ProbabilityShift.Collide(var a, var b)
                     && !countedCollides.add(Set.of(a, b))) {
                 continue;
@@ -316,7 +318,22 @@ public final class FutureEvent {
             }
         }
         this.collidedPairs = List.copyOf(pairs);
-        return new SimultaneousShiftResult(events, movedAlone);
+        return new SimultaneousShiftResult(events, movedAlone, directGains);
+    }
+
+    private int directGain(ProbabilityShift shift, FutureEvent standalone) {
+        UUID target = switch (shift) {
+            case ProbabilityShift.Push(var destination) -> destination;
+            case ProbabilityShift.Swing(_, var destination) -> destination;
+            case ProbabilityShift.Suppress _, ProbabilityShift.Collide _ -> null;
+        };
+        if (target == null) {
+            return 0;
+        }
+        return Math.max(
+                0,
+                standalone.outcomeById(target).probability()
+                        - outcomeById(target).probability());
     }
 
     /**
