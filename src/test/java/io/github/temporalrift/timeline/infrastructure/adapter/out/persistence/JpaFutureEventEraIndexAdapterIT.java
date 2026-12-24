@@ -2,12 +2,17 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -17,18 +22,28 @@ import tools.jackson.databind.json.JsonMapper;
 
 import io.github.temporalrift.timeline.TestcontainersConfiguration;
 import io.github.temporalrift.timeline.TimelineServiceApplication;
+import io.github.temporalrift.timeline.application.command.ConnectionSettlement;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
+import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
+import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation;
+import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation.Reason;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Link;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
 import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
+import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
+import io.github.temporalrift.timeline.domain.futureevent.Outcome;
+import io.github.temporalrift.timeline.domain.futureevent.ProbabilityShift;
+import io.github.temporalrift.timeline.domain.futureevent.SimultaneousShift;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
+import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Print;
@@ -79,6 +94,71 @@ class JpaFutureEventEraIndexAdapterIT {
 
     @Autowired
     JsonMapper mapper;
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void settlementUsesPersistedPersonalEvidenceAndCannotBeOverwritten(boolean reactive) {
+        var game = UUID.randomUUID();
+        var activist = UUID.randomUUID();
+        var eraser = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var other = UUID.randomUUID();
+        var erasedEvent = UUID.randomUUID();
+        var erased = UUID.randomUUID();
+        var opening = List.of(
+                new Outcome(target, "a", 40), new Outcome(other, "b", 40), new Outcome(UUID.randomUUID(), "c", 20));
+        var board = FutureEvent.replay(event, List.of(new FutureEventDrafted(event, opening)));
+        var second = FutureEvent.replay(
+                erasedEvent,
+                List.of(new FutureEventDrafted(
+                        erasedEvent,
+                        List.of(
+                                new Outcome(erased, "x", 50),
+                                new Outcome(UUID.randomUUID(), "y", 30),
+                                new Outcome(UUID.randomUUID(), "z", 20)))));
+        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.open(new EraOpeningPublished(
+                game,
+                1,
+                List.of(EraOpeningPublished.Event.snapshot(board), EraOpeningPublished.Event.snapshot(second))));
+        eraIndex.saveConnections(game, 1, WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of()));
+        var campaign = new EraContributions.Campaign(activist, event, target, 50, false);
+        var removal = new ObjectiveEvaluation(eraser, erasedEvent, erased, true, Reason.QUALIFIED);
+        eraIndex.saveContributions(game, 1, new EraContributions(List.of(campaign), List.of(removal), List.of()));
+
+        var shift = new SimultaneousShift(new ProbabilityShift.Push(target), 10);
+        var result = board.applySimultaneousShifts(List.of(shift), 0, 90);
+        var effect = EraContributions.Effect.of(
+                reactive ? activist : UUID.randomUUID(),
+                activist,
+                EraContributions.Origin.ORDINARY,
+                null,
+                target,
+                shift,
+                result.directGains().getFirst());
+        var phase = new EraContributions.Phase(event, 3, reactive, opening, List.of(effect));
+        var earlier = eraIndex.contributions(game, 1).orElseThrow();
+        eraIndex.saveContributions(game, 1, earlier.append(List.of(), List.of(), List.of(phase)));
+
+        var events = mock(FutureEventRepository.class);
+        given(events.findById(event)).willReturn(board);
+        var settlement = new ConnectionSettlement(eraIndex, mock(TimelineEventPublisher.class), Clock.systemUTC());
+        var terminal = new EraResolutionCompleted(
+                game,
+                1,
+                List.of(
+                        new TerminalResolution(event, 0, TerminalState.OUTCOME_APPLIED, other),
+                        new TerminalResolution(erasedEvent, 1, TerminalState.STALLED, null)));
+        var completed = settlement.complete(terminal, events);
+        assertThat(completed.objectiveEvaluations())
+                .containsExactlyInAnyOrder(
+                        new ObjectiveEvaluation(activist, event, target, true, Reason.QUALIFIED),
+                        new ObjectiveEvaluation(eraser, erasedEvent, erased, false, Reason.NOT_CLEAN));
+        assertThatThrownBy(() -> eraIndex.complete(terminal)).isInstanceOf(IllegalStateException.class);
+        assertThat(eraIndex.settlement(game, 1)).contains(completed);
+        assertThat(eraIndex.contributions(game, 1).orElseThrow().phases()).containsExactly(phase);
+    }
 
     @Test
     void spentTapestryCannotBeRearmed() {
