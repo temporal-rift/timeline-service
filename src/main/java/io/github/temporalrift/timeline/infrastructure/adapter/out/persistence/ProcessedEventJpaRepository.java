@@ -9,6 +9,8 @@ import org.springframework.data.repository.Repository;
 interface ProcessedEventJpaRepository extends Repository<ProcessedEventEntity, ProcessedEventEntity.Key> {
     boolean existsByConsumer(String consumer);
 
+    boolean existsByEventIdAndConsumer(UUID eventId, String consumer);
+
     @Modifying
     @Query(value = """
             INSERT INTO processed_events (event_id, consumer)

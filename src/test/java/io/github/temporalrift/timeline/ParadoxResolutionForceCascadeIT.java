@@ -87,6 +87,8 @@ class ParadoxResolutionForceCascadeIT {
         // A COLLIDE equalizing the leading pair trips DEAD_HEAT on the paradoxed event.
         publishCardPlayed(gameId, eraNumber, paradoxedEventId, "COLLIDE", annihilatedOutcomeId, secondOutcomeId);
         publishActionRoundClosed(gameId, eraNumber, 1);
+        publishActionRoundClosed(gameId, eraNumber, 2);
+        publishActionRoundClosed(gameId, eraNumber, 3);
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -151,6 +153,9 @@ class ParadoxResolutionForceCascadeIT {
         // intact: the collided pair is still tied highest, so the same DEAD_HEAT paradox is re-detected
         // from the exact carried outcome state — not silently dropped or force-resolved.
         var nextEraResolutionEventId = UUID.randomUUID();
+        publishActionRoundClosed(gameId, eraNumber + 1, 1);
+        publishActionRoundClosed(gameId, eraNumber + 1, 2);
+        publishActionRoundClosed(gameId, eraNumber + 1, 3);
         publishResolutionStarted(gameId, eraNumber + 1, nextEraResolutionEventId);
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
             var nextEraParadoxDetected = messagesFor(gameId).stream()
@@ -183,6 +188,8 @@ class ParadoxResolutionForceCascadeIT {
         publishSpecialActionPlayed(gameId, 1, eventId, "ANNIHILATE", outcomeA);
         publishSpecialActionPlayed(gameId, 1, eventId, "ANNIHILATE", outcomeC);
         publishActionRoundClosed(gameId, 1, 1);
+        publishActionRoundClosed(gameId, 1, 2);
+        publishActionRoundClosed(gameId, 1, 3);
         publishResolutionStarted(gameId, 1, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))

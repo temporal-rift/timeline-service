@@ -67,6 +67,8 @@ class ParadoxResolutionPlayerSubmissionIT {
         // A COLLIDE equalizing the leading pair trips DEAD_HEAT.
         publisher.cardPlayed(gameId, eraNumber, paradoxedEventId, "COLLIDE", firstOutcomeId, secondOutcomeId);
         publisher.actionRoundClosed(gameId, eraNumber, 1);
+        publisher.actionRoundClosed(gameId, eraNumber, 2);
+        publisher.actionRoundClosed(gameId, eraNumber, 3);
         publisher.resolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -107,6 +109,8 @@ class ParadoxResolutionPlayerSubmissionIT {
         // A COLLIDE equalizing the leading pair trips DEAD_HEAT.
         publisher.cardPlayed(gameId, eraNumber, paradoxedEventId, "COLLIDE", firstOutcomeId, secondOutcomeId);
         publisher.actionRoundClosed(gameId, eraNumber, 1);
+        publisher.actionRoundClosed(gameId, eraNumber, 2);
+        publisher.actionRoundClosed(gameId, eraNumber, 3);
         publisher.resolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -152,6 +156,8 @@ class ParadoxResolutionPlayerSubmissionIT {
         // A COLLIDE equalizing the leading pair trips DEAD_HEAT, the event's sole paradox.
         publisher.cardPlayed(gameId, eraNumber, paradoxedEventId, "COLLIDE", firstOutcomeId, secondOutcomeId);
         publisher.actionRoundClosed(gameId, eraNumber, 1);
+        publisher.actionRoundClosed(gameId, eraNumber, 2);
+        publisher.actionRoundClosed(gameId, eraNumber, 3);
         publisher.resolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -181,6 +187,9 @@ class ParadoxResolutionPlayerSubmissionIT {
                 .findFirst()
                 .orElseThrow()
                 .payload();
+        assertThat(barrier)
+                .containsEntry("actionFactEventIds", List.of())
+                .containsEntry("mimicCopyEventIds", List.of());
         var terminalResolutions = (List<?>) barrier.get("terminalResolutions");
         // Exactly one terminal entry for the event, resolving (not cascading) with a winning outcome.
         assertThat(terminalResolutions).hasSize(1);
@@ -208,6 +217,8 @@ class ParadoxResolutionPlayerSubmissionIT {
 
         publisher.cardPlayed(gameId, eraNumber, eventId, "COLLIDE", firstOutcomeId, secondOutcomeId);
         publisher.actionRoundClosed(gameId, eraNumber, 1);
+        publisher.actionRoundClosed(gameId, eraNumber, 2);
+        publisher.actionRoundClosed(gameId, eraNumber, 3);
         publisher.resolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -250,6 +261,8 @@ class ParadoxResolutionPlayerSubmissionIT {
 
         publisher.cardPlayed(gameId, eraNumber, eventId, "SUPPRESS", "I", null, leaderOutcomeId);
         publisher.actionRoundClosed(gameId, eraNumber, 1);
+        publisher.actionRoundClosed(gameId, eraNumber, 2);
+        publisher.actionRoundClosed(gameId, eraNumber, 3);
         publisher.resolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))

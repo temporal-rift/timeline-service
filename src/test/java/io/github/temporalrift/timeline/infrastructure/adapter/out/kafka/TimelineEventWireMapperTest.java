@@ -52,7 +52,11 @@ class TimelineEventWireMapperTest {
                                 winningOutcomeId),
                         new TerminalResolution(cascadedEventId, 1, TerminalResolution.TerminalState.CASCADED, null)));
 
-        var wire = mapper.toWire(event, null);
+        var actions = List.of(UUID.randomUUID());
+        var copies = List.of(UUID.randomUUID());
+        var wire = mapper.toWire(event, null, actions, copies);
+        assertThat(wire.actionFactEventIds()).isEqualTo(actions);
+        assertThat(wire.mimicCopyEventIds()).isEqualTo(copies);
 
         assertThat(wire.gameId()).isEqualTo(gameId);
         assertThat(wire.eraNumber()).isEqualTo(1);

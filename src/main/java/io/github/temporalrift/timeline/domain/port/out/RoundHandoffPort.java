@@ -1,5 +1,6 @@
 package io.github.temporalrift.timeline.domain.port.out;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -18,7 +19,15 @@ public interface RoundHandoffPort {
 
     void save(Coordinate coordinate, Handoff state);
 
-    record Coordinate(UUID gameId, int eraNumber, int roundNumber) {}
+    record Coordinate(UUID gameId, int eraNumber, int roundNumber) {
+        public static final String REPLAY_CONSUMER = "futureevent.round-replay";
+
+        /** Stable identity shared with single-slot replay claims from before durable handoffs. */
+        public UUID replayId() {
+            return UUID.nameUUIDFromBytes(
+                    (gameId + "/" + eraNumber + "/" + roundNumber).getBytes(StandardCharsets.UTF_8));
+        }
+    }
 
     record FrozenRound(List<BufferedAction> actions, Set<UUID> cancelled) {
         public FrozenRound {

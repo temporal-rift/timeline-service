@@ -72,6 +72,7 @@ class WrittenOutcomeRoutingIT {
                         "closedReason", "ALL_SUBMITTED",
                         "totalActions", 1),
                 roundTwoClosed);
+        publisher.actionRoundClosed(gameId, 1, 3);
         publisher.resolutionStarted(gameId, 1, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))

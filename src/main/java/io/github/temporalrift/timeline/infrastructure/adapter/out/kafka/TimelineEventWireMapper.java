@@ -96,7 +96,11 @@ interface TimelineEventWireMapper {
 
     ProbabilityStateRevealedOutcomeState toWire(ProbabilityStateRevealed.OutcomeState outcomeState);
 
-    EraResolutionCompletedPayload toWire(EraResolutionCompleted event, List<UUID> chainFactEventIds);
+    EraResolutionCompletedPayload toWire(
+            EraResolutionCompleted event,
+            List<UUID> chainFactEventIds,
+            List<UUID> actionFactEventIds,
+            List<UUID> mimicCopyEventIds);
 
     EraTerminalResolution toWire(TerminalResolution terminalResolution);
 

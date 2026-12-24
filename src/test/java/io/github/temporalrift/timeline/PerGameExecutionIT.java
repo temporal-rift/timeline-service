@@ -256,6 +256,8 @@ class PerGameExecutionIT {
         awaitIndexed(gameId);
         gameEvents.cardPlayed(gameId, 1, futureEventId, "COLLIDE", "II", tieA, tieB);
         gameEvents.actionRoundClosed(gameId, 1, 1);
+        gameEvents.actionRoundClosed(gameId, 1, 2);
+        gameEvents.actionRoundClosed(gameId, 1, 3);
         gameEvents.resolutionStarted(gameId, 1, UUID.randomUUID());
         await().atMost(Duration.ofSeconds(30)).until(() -> count(gameId, PARADOX_DETECTED) == 1);
 
@@ -426,6 +428,9 @@ class PerGameExecutionIT {
             gameEvents.threeOutcomeEventDrawn(
                     gameId, 1, UUID.randomUUID(), UUID.randomUUID(), 50, UUID.randomUUID(), 30, UUID.randomUUID(), 20);
             awaitIndexed(gameId);
+            gameEvents.actionRoundClosed(gameId, 1, 1);
+            gameEvents.actionRoundClosed(gameId, 1, 2);
+            gameEvents.actionRoundClosed(gameId, 1, 3);
             gameEvents.resolutionStarted(gameId, 1, UUID.randomUUID());
             await().atMost(Duration.ofSeconds(30)).until(() -> count(gameId, ERA_RESOLUTION_COMPLETED) == 1);
             gameEvents.gameEnded(gameId, "NORMAL");
@@ -451,6 +456,8 @@ class PerGameExecutionIT {
                                 "SELECT count(*) FROM round_action_buffer WHERE game_id = ?", Integer.class, gameId)
                         > 0);
         gameEvents.actionRoundClosed(gameId, 1, 1);
+        gameEvents.actionRoundClosed(gameId, 1, 2);
+        gameEvents.actionRoundClosed(gameId, 1, 3);
         gameEvents.resolutionStarted(gameId, 1, UUID.randomUUID());
         await().atMost(Duration.ofSeconds(30)).until(() -> count(gameId, OUTCOME_APPLIED) == 1);
         return probabilityOf(messagesFor(gameId), target);

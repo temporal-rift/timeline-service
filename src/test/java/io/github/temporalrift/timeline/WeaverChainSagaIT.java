@@ -419,6 +419,8 @@ class WeaverChainSagaIT {
     }
 
     private void resolveEra(UUID gameId, int eraNumber, UUID eventId, UUID expectedWinnerId) {
+        publishActionRoundClosed(gameId, eraNumber, 2);
+        publishActionRoundClosed(gameId, eraNumber, 3);
         publish(gameId, "ResolutionStarted", Map.of("gameId", gameId, "eraNumber", eraNumber));
         await().atMost(Duration.ofSeconds(30))
                 .untilAsserted(() -> assertThat(payloadsOf(messagesFor(gameId), OUTCOME_APPLIED))

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
+import io.github.temporalrift.timeline.domain.port.out.ExecutionProbe;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
@@ -141,6 +142,12 @@ class InMemoryRuntimeIT {
         delivery.accept(GameEventRecords.twoOutcomeEventDrawn(
                 gameId, UUID.randomUUID(), 1, UUID.randomUUID(), UUID.randomUUID(), 70, UUID.randomUUID(), 30));
         delivery.accept(GameEventRecords.resolutionStarted(gameId, resolutionEventId(gameId), 1));
+        delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 3));
+        delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 2));
+        var probe = host.bean(ExecutionProbe.class);
+        await().atMost(Duration.ofSeconds(30)).until(() -> probe.pendingPublications() == 0);
+        assertThat(eventTypes(gameId)).doesNotContain("OutcomeApplied", "EraResolutionCompleted");
+        delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 1));
     }
 
     @Test

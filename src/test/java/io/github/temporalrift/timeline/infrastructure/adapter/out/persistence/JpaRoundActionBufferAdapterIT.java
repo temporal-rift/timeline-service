@@ -17,6 +17,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ContextConfiguration;
+import org.springframework.test.context.transaction.TestTransaction;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -51,6 +52,33 @@ class JpaRoundActionBufferAdapterIT {
 
     @Autowired
     RoundHandoffPort handoffs;
+
+    @Test
+    void durableSingleSlotRequestSurvivesRollbackAndRecognizesEarlierReplayClaims(
+            @Autowired ProcessedEventJpaRepository processed) {
+        var game = UUID.randomUUID();
+        var first = new Coordinate(game, 1, 1);
+        var last = new Coordinate(game, 1, 3);
+        var legacyId = UUID.nameUUIDFromBytes((game + "/1/1").getBytes(StandardCharsets.UTF_8));
+        processed.claim(legacyId, "futureevent.round-replay");
+        handoffs.save(last, handoffs.lock(last).requestResolution());
+        TestTransaction.flagForCommit();
+        TestTransaction.end();
+
+        TestTransaction.start();
+        assertThat(handoffs.lock(first)).isEqualTo(Handoff.PROCESSED);
+        assertThat(handoffs.lock(last)).isEqualTo(Handoff.EMPTY.requestResolution());
+        handoffs.save(last, Handoff.PROCESSED.requestResolution());
+        processed.claim(last.replayId(), Coordinate.REPLAY_CONSUMER);
+        TestTransaction.flagForRollback();
+        TestTransaction.end();
+
+        TestTransaction.start();
+        assertThat(handoffs.lock(last)).isEqualTo(Handoff.EMPTY.requestResolution());
+        assertThat(processed.existsByEventIdAndConsumer(last.replayId(), Coordinate.REPLAY_CONSUMER))
+                .isFalse();
+        assertThat(handoffs.lock(new Coordinate(UUID.randomUUID(), 1, 1))).isEqualTo(Handoff.EMPTY);
+    }
 
     @Test
     void retirementBeforeSelectionSurvivesLateRequestsWithoutEnablingTwoSlot() {

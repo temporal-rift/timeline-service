@@ -1,9 +1,9 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.kafka;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import jakarta.validation.ConstraintViolationException;
@@ -13,6 +13,7 @@ import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.stereotype.Component;
 
+import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.EraResolutionCompletedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.OutcomeTarget;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainState;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainStatus;
@@ -41,6 +42,7 @@ import io.github.temporalrift.timeline.domain.event.ParadoxResolutionPhaseStarte
 import io.github.temporalrift.timeline.domain.event.ParadoxResolved;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateCalculated;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
+import io.github.temporalrift.timeline.domain.event.ReplayEvidence;
 import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
 import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
@@ -92,20 +94,29 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
             case ProbabilityStateRevealed e -> publish("ProbabilityStateRevealed", mapper.toWire(e), event);
             case OutcomeApplied e -> publish("OutcomeApplied", mapper.toWire(e), event);
             case ParadoxDetected e -> publish("ParadoxDetected", mapper.toWire(e), event);
-            case EraResolutionCompleted e -> publish("EraResolutionCompleted", mapper.toWire(e, close(e)), event);
+            case EraResolutionCompleted e -> publish("EraResolutionCompleted", close(e), event);
             case ParadoxResolutionPhaseStarted e -> publish("ParadoxResolutionPhaseStarted", mapper.toWire(e), event);
             case ParadoxCascaded e -> publish("ParadoxCascaded", mapper.toWire(e), event);
             case ParadoxResolved e -> publish("ParadoxResolved", mapper.toWire(e), event);
             case RoundResolutionSettled e -> publish("RoundResolutionSettled", mapper.toWire(e), event);
             case AdjustedBandsPublished e -> publish("AdjustedBandsPublished", mapper.toWire(e), event);
-            case CorruptInversionConfirmed e -> publish("CorruptInversionConfirmed", mapper.toWire(e), event);
-            case AnnihilationResolved e -> publish("AnnihilationResolved", mapper.toWire(e), event);
+            case CorruptInversionConfirmed e -> {
+                recordEvidence(e.gameId(), e.eraNumber(), evidence -> evidence.action(event.eventId()));
+                publish("CorruptInversionConfirmed", mapper.toWire(e), event);
+            }
+            case AnnihilationResolved e -> {
+                recordEvidence(e.gameId(), e.eraNumber(), evidence -> evidence.action(event.eventId()));
+                publish("AnnihilationResolved", mapper.toWire(e), event);
+            }
             case EraOpeningPublished e -> publish("EraOpeningPublished", mapper.toWire(e), event);
             case WeaverConnectionStatePublished connections ->
                 publish("WeaverConnectionStatePublished", mapper.toWire(connections, revision(connections)), event);
             case ForesightWritingStateChanged e -> publish("ForesightWritingStateChanged", mapper.toWire(e), event);
             case ForesightReservationChanged e -> publish("ForesightReservationChanged", mapper.toWire(e), event);
-            case MimicCopyResolved e -> publish("MimicCopyResolved", mapper.toWire(e), event);
+            case MimicCopyResolved e -> {
+                recordEvidence(e.gameId(), e.eraNumber(), evidence -> evidence.copy(event.eventId()));
+                publish("MimicCopyResolved", mapper.toWire(e), event);
+            }
             case ChainLinkThreadedEvent e ->
                 publish(
                         "ChainLinkThreaded",
@@ -138,10 +149,26 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
         }
     }
 
-    private List<UUID> close(EraResolutionCompleted event) {
+    @Override
+    public void roundReplayed(UUID gameId, int eraNumber, int roundNumber) {
+        recordEvidence(gameId, eraNumber, evidence -> evidence.observed(roundNumber));
+    }
+
+    private void recordEvidence(UUID gameId, int era, UnaryOperator<ReplayEvidence> update) {
+        var state = publications.lock(gameId);
+        publications.save(gameId, state.recordEvidence(era, update.apply(state.evidence(era))));
+    }
+
+    private EraResolutionCompletedPayload close(EraResolutionCompleted event) {
         var state = publications.lock(event.gameId()).close(event.eraNumber());
         publications.save(event.gameId(), state);
-        return state.manifest(event.eraNumber());
+        var evidence = state.evidence(event.eraNumber());
+        // A rolling upgrade may have missed earlier rounds. Only attest to a fully observed era.
+        return mapper.toWire(
+                event,
+                state.manifest(event.eraNumber()),
+                evidence.complete() ? evidence.actions() : null,
+                evidence.complete() ? evidence.copies() : null);
     }
 
     private long revision(WeaverConnectionStatePublished event) {
