@@ -1,7 +1,6 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -11,47 +10,12 @@ import tools.jackson.databind.ObjectMapper;
 
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
-import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation;
-import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Print;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.TapestryState;
 
 @Repository
 @Profile("!in-memory")
 class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
-
-    // Retain the two flags in the existing objective_era JSON while the domain uses one state.
-    private record StoredConnections(
-            Lineage lineage,
-            Map<UUID, Print> cards,
-            List<UUID> matches,
-            Target pending,
-            boolean guarded,
-            boolean tapestrySpent,
-            ObjectiveEvaluation failure) {
-        static StoredConnections from(WeaverConnections state) {
-            return new StoredConnections(
-                    state.lineage(),
-                    state.cards(),
-                    state.matches(),
-                    state.pending(),
-                    state.guarded(),
-                    state.tapestry() == TapestryState.SPENT,
-                    state.failure());
-        }
-
-        WeaverConnections restore() {
-            if (guarded && tapestrySpent) {
-                throw new IllegalStateException("Stored Tapestry cannot be armed and spent");
-            }
-            var protection = tapestrySpent ? TapestryState.SPENT : TapestryState.AVAILABLE;
-            return new WeaverConnections(
-                    lineage, cards, matches, pending, guarded ? TapestryState.ARMED : protection, failure);
-        }
-    }
 
     private final FutureEventEraIndexJpaRepository repository;
     private final ObjectiveEraJpaRepository objectives;
@@ -75,13 +39,12 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
         return objectives
                 .findByGameIdAndEraNumber(gameId, eraNumber, ObjectiveEraJpaRepository.Connections.class)
                 .map(ObjectiveEraJpaRepository.Connections::connections)
-                .map(json -> mapper.readValue(json, StoredConnections.class).restore());
+                .map(json -> mapper.readValue(json, WeaverConnections.class));
     }
 
     @Override
     public void saveConnections(UUID gameId, int eraNumber, WeaverConnections state) {
-        int count =
-                objectives.saveConnections(gameId, eraNumber, mapper.writeValueAsString(StoredConnections.from(state)));
+        int count = objectives.saveConnections(gameId, eraNumber, mapper.writeValueAsString(state));
         if (count != 1) {
             throw new IllegalStateException("Cannot update connections outside an open era");
         }

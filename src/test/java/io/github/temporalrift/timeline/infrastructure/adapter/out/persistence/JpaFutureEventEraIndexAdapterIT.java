@@ -41,7 +41,7 @@ import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Thre
 class JpaFutureEventEraIndexAdapterIT {
 
     // Keep this pre-refactor document independent of the current writer.
-    private static final String LEGACY_SPENT_CONNECTIONS = """
+    private static final String SPENT_CONNECTIONS = """
             {
               "lineage": {
                 "playerId": "00000000-0000-0000-0000-000000000001",
@@ -65,8 +65,7 @@ class JpaFutureEventEraIndexAdapterIT {
               "matches": ["00000000-0000-0000-0000-000000000013"],
               "pending": {"eventId":"00000000-0000-0000-0000-000000000013",
                           "outcomeId":"00000000-0000-0000-0000-000000000023"},
-              "guarded": false,
-              "tapestrySpent": true,
+              "tapestry": "SPENT",
               "failure": null
             }
             """;
@@ -81,8 +80,8 @@ class JpaFutureEventEraIndexAdapterIT {
     JsonMapper mapper;
 
     @Test
-    void legacySpentTapestryCannotBeRearmed() {
-        var game = seedConnections(LEGACY_SPENT_CONNECTIONS);
+    void spentTapestryCannotBeRearmed() {
+        var game = seedConnections(SPENT_CONNECTIONS);
         var player = UUID.fromString("00000000-0000-0000-0000-000000000001");
         var restored = eraIndex.connections(game, 3).orElseThrow();
 
@@ -94,13 +93,10 @@ class JpaFutureEventEraIndexAdapterIT {
     }
 
     @Test
-    void rejectsStoredTapestryThatIsBothArmedAndSpent() {
-        var corrupt = LEGACY_SPENT_CONNECTIONS.replace("\"guarded\": false", "\"guarded\": true");
-        var game = seedConnections(corrupt);
+    void rejectsUnknownTapestryState() {
+        var game = seedConnections(SPENT_CONNECTIONS.replace("SPENT", "INVALID"));
 
-        assertThatThrownBy(() -> eraIndex.connections(game, 3))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessage("Stored Tapestry cannot be armed and spent");
+        assertThatThrownBy(() -> eraIndex.connections(game, 3)).isInstanceOf(tools.jackson.core.JacksonException.class);
     }
 
     private UUID seedConnections(String json) {
@@ -150,8 +146,7 @@ class JpaFutureEventEraIndexAdapterIT {
                 .findByGameIdAndEraNumber(game, eraNumber, ObjectiveEraJpaRepository.Connections.class)
                 .orElseThrow()
                 .connections());
-        assertThat(stored.required("guarded").booleanValue()).isEqualTo(expected == TapestryState.ARMED);
-        assertThat(stored.required("tapestrySpent").booleanValue()).isEqualTo(expected == TapestryState.SPENT);
+        assertThat(stored.required("tapestry").asString()).isEqualTo(expected.name());
     }
 
     @Test
