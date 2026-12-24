@@ -15,14 +15,8 @@ class JpaRoundHandoffAdapter implements RoundHandoffPort {
     private final RoundHandoffJpaRepository handoffs;
     private final ObjectMapper mapper;
     private final RoundGameJpaRepository games;
-    private final ProcessedEventJpaRepository processed;
 
-    JpaRoundHandoffAdapter(
-            RoundHandoffJpaRepository handoffs,
-            RoundGameJpaRepository games,
-            ObjectMapper mapper,
-            ProcessedEventJpaRepository processed) {
-        this.processed = processed;
+    JpaRoundHandoffAdapter(RoundHandoffJpaRepository handoffs, RoundGameJpaRepository games, ObjectMapper mapper) {
         this.handoffs = handoffs;
         this.games = games;
         this.mapper = mapper;
@@ -60,9 +54,7 @@ class JpaRoundHandoffAdapter implements RoundHandoffPort {
                         coordinate.gameId(), coordinate.eraNumber(), coordinate.roundNumber())
                 .map(RoundHandoffJpaRepository.StoredState::state)
                 .map(json -> mapper.readValue(json, Handoff.class))
-                .orElseGet(() -> processed.existsByEventIdAndConsumer(coordinate.replayId(), Coordinate.REPLAY_CONSUMER)
-                        ? Handoff.PROCESSED
-                        : Handoff.EMPTY);
+                .orElse(Handoff.EMPTY);
     }
 
     @Override

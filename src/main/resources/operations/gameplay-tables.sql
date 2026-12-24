@@ -6,7 +6,6 @@ WITH gameplay AS (
       AND tablename NOT LIKE 'simulation!_%' ESCAPE '!'
       AND tablename NOT LIKE 'databasechangelog%'
       AND tablename NOT IN ('outbox_instance', 'outbox_partition')
-      AND tablename NOT IN ('outbox_events', 'outbox_delivery_claim')
 )
 SELECT 'SELECT NOT EXISTS (' ||
            string_agg('SELECT 1 FROM ' || qualified_name, ' UNION ALL ' ORDER BY qualified_name) ||

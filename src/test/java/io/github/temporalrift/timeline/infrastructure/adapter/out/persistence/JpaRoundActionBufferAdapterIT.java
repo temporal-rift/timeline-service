@@ -54,13 +54,12 @@ class JpaRoundActionBufferAdapterIT {
     RoundHandoffPort handoffs;
 
     @Test
-    void durableSingleSlotRequestSurvivesRollbackAndRecognizesEarlierReplayClaims(
-            @Autowired ProcessedEventJpaRepository processed) {
+    void durableRequestAndCompletedRoundSurviveRollback(@Autowired ProcessedEventJpaRepository processed) {
         var game = UUID.randomUUID();
         var first = new Coordinate(game, 1, 1);
         var last = new Coordinate(game, 1, 3);
-        var legacyId = UUID.nameUUIDFromBytes((game + "/1/1").getBytes(StandardCharsets.UTF_8));
-        processed.claim(legacyId, "futureevent.round-replay");
+        handoffs.lock(first);
+        handoffs.save(first, Handoff.PROCESSED);
         handoffs.save(last, handoffs.lock(last).requestResolution());
         TestTransaction.flagForCommit();
         TestTransaction.end();

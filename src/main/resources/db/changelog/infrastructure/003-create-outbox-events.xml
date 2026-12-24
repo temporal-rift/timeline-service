@@ -6,8 +6,6 @@
             https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
 
   <changeSet id="create-namastack-outbox" author="timeline-service">
-    <!-- Only guard initial cutover. Normal restarts must recover unfinished records. -->
-    <sqlFile path="operations/relay-drained.sql" relativeToChangelogFile="false" splitStatements="false"/>
     <!-- Use the PostgreSQL schema from the pinned Namastack JDBC distribution. -->
     <sqlFile path="schema/postgres/outbox-tables.sql" relativeToChangelogFile="false"/>
     <sql>CREATE INDEX ix_outbox_record_unfinished ON outbox_record (status) WHERE status &lt;&gt; 'COMPLETED'</sql>
