@@ -21,7 +21,7 @@ import io.github.temporalrift.timeline.domain.port.out.GameMembershipPort;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({TestcontainersConfiguration.class, JpaGameMembershipAdapter.class})
-class JpaGameMembershipAdapterTest {
+class JpaGameMembershipAdapterIT {
 
     @Autowired
     GameMembershipPort memberships;

@@ -20,7 +20,7 @@ import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort.C
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({TestcontainersConfiguration.class, JpaCascadeCarryForwardAdapter.class})
-class JpaCascadeCarryForwardAdapterTest {
+class JpaCascadeCarryForwardAdapterIT {
 
     @Autowired
     CascadeCarryForwardPort cascadeCarryForward;

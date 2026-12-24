@@ -20,7 +20,7 @@ import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort.ScanE
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({TestcontainersConfiguration.class, JpaScanEntitlementAdapter.class})
-class JpaScanEntitlementAdapterTest {
+class JpaScanEntitlementAdapterIT {
 
     @Autowired
     ScanEntitlementPort scanEntitlements;
