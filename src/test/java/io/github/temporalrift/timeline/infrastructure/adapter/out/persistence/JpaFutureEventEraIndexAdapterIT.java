@@ -38,7 +38,7 @@ import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Thre
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({TestcontainersConfiguration.class, JpaFutureEventEraIndexAdapter.class, JsonMapper.class})
-class JpaFutureEventEraIndexAdapterTest {
+class JpaFutureEventEraIndexAdapterIT {
 
     // Keep this pre-refactor document independent of the current writer.
     private static final String LEGACY_SPENT_CONNECTIONS = """

@@ -27,7 +27,7 @@ import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
  * Exercises {@code spring.config.import=configserver:...} end to end against the Config Server response shape.
  * The in-process HTTP stub keeps the test independent of external infrastructure.
  */
-class TimelineRulesPropertiesConfigServerTest {
+class TimelineRulesPropertiesConfigServerIT {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 

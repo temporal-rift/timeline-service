@@ -36,11 +36,11 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({
     TestcontainersConfiguration.class,
-    JpaRoundActionBufferAdapterTest.ObjectMapperTestConfig.class,
+    JpaRoundActionBufferAdapterIT.ObjectMapperTestConfig.class,
     JpaRoundHandoffAdapter.class,
     JpaRoundActionBufferAdapter.class
 })
-class JpaRoundActionBufferAdapterTest {
+class JpaRoundActionBufferAdapterIT {
 
     static class ObjectMapperTestConfig {
         @Bean

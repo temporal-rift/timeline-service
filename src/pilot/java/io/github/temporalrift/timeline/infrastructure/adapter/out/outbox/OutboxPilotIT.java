@@ -66,7 +66,7 @@ import io.github.temporalrift.timeline.domain.port.out.SourceWatermarks;
 
 @ActiveProfiles("test")
 @SpringBootTest(
-        classes = {OutboxPilotTest.Pilot.class, TestcontainersConfiguration.class},
+        classes = {OutboxPilotIT.Pilot.class, TestcontainersConfiguration.class},
         webEnvironment = SpringBootTest.WebEnvironment.NONE,
         properties = {
             "spring.cloud.config.enabled=false",
@@ -82,7 +82,7 @@ import io.github.temporalrift.timeline.domain.port.out.SourceWatermarks;
             "namastack.outbox.retry.fixed.delay=1h",
             "game.simulation.enabled=true"
         })
-class OutboxPilotTest {
+class OutboxPilotIT {
     @Configuration(proxyBeanMethods = false)
     @EnableAutoConfiguration(
             excludeName = {
@@ -344,7 +344,7 @@ class OutboxPilotTest {
     // Independent Spring instances and pools share only the database and broker.
     // The second writer has no polling trigger, so the first instance drives every poll.
     private ConfigurableApplicationContext secondWriter() {
-        var settings = OutboxPilotTest.class.getAnnotation(SpringBootTest.class).properties();
+        var settings = OutboxPilotIT.class.getAnnotation(SpringBootTest.class).properties();
         return new SpringApplicationBuilder(Pilot.class)
                 .web(WebApplicationType.NONE)
                 .profiles("test")

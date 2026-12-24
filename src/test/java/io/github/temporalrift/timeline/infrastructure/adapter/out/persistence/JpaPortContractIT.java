@@ -64,7 +64,7 @@ import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({
     TestcontainersConfiguration.class,
-    JpaPortContractTest.Beans.class,
+    JpaPortContractIT.Beans.class,
     JpaAggregateSnapshotAdapter.class,
     JpaCascadeCarryForwardAdapter.class,
     JpaEraPlayersAdapter.class,
@@ -85,7 +85,7 @@ import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 })
 // The contracts commit, roll back and lock across threads, so no test-managed transaction may wrap them.
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-class JpaPortContractTest
+class JpaPortContractIT
         implements AggregateSnapshotPortContract,
                 CascadeCarryForwardPortContract,
                 EraPlayersPortContract,

@@ -34,7 +34,7 @@ import io.github.temporalrift.timeline.shared.PlayerPrincipal;
 
 @WebMvcTest(ChainsController.class)
 @Import({SecurityConfig.class, TestSecurityConfig.class})
-class ChainsControllerTest {
+class ChainsControllerIT {
 
     static final UUID PLAYER_ID = UUID.randomUUID();
     static final UUID GAME_ID = UUID.randomUUID();

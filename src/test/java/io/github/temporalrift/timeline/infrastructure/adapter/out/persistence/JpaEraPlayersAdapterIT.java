@@ -24,10 +24,10 @@ import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({
     TestcontainersConfiguration.class,
-    JpaEraPlayersAdapterTest.ObjectMapperTestConfig.class,
+    JpaEraPlayersAdapterIT.ObjectMapperTestConfig.class,
     JpaEraPlayersAdapter.class
 })
-class JpaEraPlayersAdapterTest {
+class JpaEraPlayersAdapterIT {
 
     static class ObjectMapperTestConfig {
         @Bean

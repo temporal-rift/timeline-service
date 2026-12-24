@@ -35,13 +35,13 @@ import io.github.temporalrift.timeline.domain.weaverchain.WeaverChainNotFoundExc
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({
     TestcontainersConfiguration.class,
-    JpaWeaverChainRepositoryTest.TestConfig.class,
+    JpaWeaverChainRepositoryIT.TestConfig.class,
     JpaAggregateSnapshotAdapter.class,
     JpaEventStoreAdapter.class,
     EventStoreAppender.class,
     JpaWeaverChainRepository.class
 })
-class JpaWeaverChainRepositoryTest {
+class JpaWeaverChainRepositoryIT {
 
     static class TestConfig {
         @Bean

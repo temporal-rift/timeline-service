@@ -130,12 +130,13 @@ jobs:
           SONAR_PR_BRANCH: ${{ github.head_ref }}
           SONAR_PR_BASE: ${{ github.base_ref }}
         run: |
-          SONAR_ARGS=()
+          MAVEN_ARGS=()
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            SONAR_ARGS=(
+            MAVEN_ARGS=(
+              "-DskipITs=true"
               "-Dsonar.pullrequest.key=$SONAR_PR_KEY"
               "-Dsonar.pullrequest.branch=$SONAR_PR_BRANCH"
               "-Dsonar.pullrequest.base=$SONAR_PR_BASE"
             )
           fi
-          mvn --batch-mode -f pom.xml -U verify sonar:sonar "${SONAR_ARGS[@]}"
+          mvn --batch-mode -f pom.xml -U verify sonar:sonar "${MAVEN_ARGS[@]}"

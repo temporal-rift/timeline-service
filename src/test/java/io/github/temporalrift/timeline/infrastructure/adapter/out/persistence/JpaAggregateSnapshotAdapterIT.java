@@ -24,11 +24,11 @@ import io.github.temporalrift.timeline.domain.port.out.EventStorePort;
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({
     TestcontainersConfiguration.class,
-    JpaAggregateSnapshotAdapterTest.TestConfig.class,
+    JpaAggregateSnapshotAdapterIT.TestConfig.class,
     JpaAggregateSnapshotAdapter.class,
     JpaEventStoreAdapter.class
 })
-class JpaAggregateSnapshotAdapterTest {
+class JpaAggregateSnapshotAdapterIT {
 
     static class TestConfig {
         @Bean

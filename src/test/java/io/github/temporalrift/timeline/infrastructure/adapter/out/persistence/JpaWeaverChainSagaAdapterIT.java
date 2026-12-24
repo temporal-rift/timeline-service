@@ -23,7 +23,7 @@ import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaStatus;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @ContextConfiguration(classes = TimelineServiceApplication.class)
 @Import({TestcontainersConfiguration.class, JpaWeaverChainSagaAdapter.class})
-class JpaWeaverChainSagaAdapterTest {
+class JpaWeaverChainSagaAdapterIT {
 
     @Autowired
     WeaverChainSagaRepository sagas;
