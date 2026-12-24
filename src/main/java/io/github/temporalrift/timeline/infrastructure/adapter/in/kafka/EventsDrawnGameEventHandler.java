@@ -35,6 +35,7 @@ import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort.CascadeCarryForward;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.ObjectiveRules;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
@@ -97,7 +98,12 @@ class EventsDrawnGameEventHandler {
                     }
                     if (game.objectiveMarkRules() != null) {
                         eraIndex.pinObjectiveRules(
-                                game.gameId(), game.objectiveMarkRules().maxEras());
+                                game.gameId(),
+                                new ObjectiveRules(
+                                        game.objectiveMarkRules().maxEras(),
+                                        game.players().stream()
+                                                .map(player -> player.playerId())
+                                                .toList()));
                     }
                 });
     }

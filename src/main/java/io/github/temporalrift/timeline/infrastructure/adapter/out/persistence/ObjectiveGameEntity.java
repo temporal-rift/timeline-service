@@ -14,10 +14,10 @@ class ObjectiveGameEntity {
     @Column(name = "game_id")
     private UUID gameId;
 
-    @Column(name = "max_eras")
-    private int maxEras;
+    @Column(name = "rules")
+    private String rules;
 
-    int maxEras() {
-        return maxEras;
+    String rules() {
+        return rules;
     }
 }

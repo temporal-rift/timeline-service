@@ -321,6 +321,13 @@ public final class FutureEvent {
         return new SimultaneousShiftResult(events, movedAlone, directGains);
     }
 
+    /** Measure a candidate before selecting copies, without changing the simultaneous tier's opening. */
+    public int standaloneGain(SimultaneousShift candidate, int floor, int ceiling) {
+        var scratch = new FutureEvent(id, outcomes, null, stalled, collidedPairs, writtenOutcome, erasures);
+        scratch.applyShift(candidate.shift(), candidate.magnitude(), floor, ceiling);
+        return directGain(candidate.shift(), scratch);
+    }
+
     private int directGain(ProbabilityShift shift, FutureEvent standalone) {
         UUID target = switch (shift) {
             case ProbabilityShift.Push(var destination) -> destination;

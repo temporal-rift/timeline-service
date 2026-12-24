@@ -96,7 +96,7 @@ class JpaRoundActionBufferAdapterIT {
     }
 
     @Test
-    void handoffRetainsFrozenActionsUntilSettlementAndSeparatesRounds() {
+    void handoffRetainsFrozenActionsUntilRetirementAndSeparatesRounds() {
         var game = UUID.randomUUID();
         var key = new Coordinate(game, 1, 1);
         assertThat(handoffs.isTwoSlot(game)).isFalse();
@@ -110,8 +110,12 @@ class JpaRoundActionBufferAdapterIT {
         assertThat(pending.input()).isEqualTo(input);
         assertThat(pending.ready()).isFalse();
         assertThat(pending.close().ready()).isTrue();
-        handoffs.save(key, Handoff.PROCESSED);
-        assertThat(handoffs.lock(key).receive(input)).isEqualTo(Handoff.PROCESSED);
+        handoffs.save(key, pending.close().finish());
+        var settled = handoffs.lock(key);
+        assertThat(settled.input()).isEqualTo(input);
+        assertThat(settled.settled()).isTrue();
+        assertThat(settled.receive(new FrozenRound(List.of(), Set.of()))).isEqualTo(settled);
+        assertThat(settled.requestResolution().ready()).isFalse();
         var late = new Coordinate(game, 1, 2);
         assertThat(handoffs.lock(late)).isEqualTo(Handoff.EMPTY);
         handoffs.save(late, pending);

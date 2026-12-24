@@ -40,6 +40,7 @@ import io.github.temporalrift.timeline.domain.futureevent.ProbabilityShift;
 import io.github.temporalrift.timeline.domain.futureevent.SimultaneousShift;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.ObjectiveRules;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
@@ -95,6 +96,18 @@ class JpaFutureEventEraIndexAdapterIT {
     @Autowired
     JsonMapper mapper;
 
+    @Test
+    void pinsOriginalSeatOrderAcrossRedelivery() {
+        var game = UUID.randomUUID();
+        var seats = List.of(new UUID(0, 3), new UUID(0, 1), new UUID(0, 2));
+        var rules = new ObjectiveRules(5, seats);
+        eraIndex.pinObjectiveRules(game, rules);
+        eraIndex.pinObjectiveRules(game, rules);
+        var reordered = new ObjectiveRules(5, seats.reversed());
+        assertThatThrownBy(() -> eraIndex.pinObjectiveRules(game, reordered)).isInstanceOf(IllegalStateException.class);
+        assertThat(eraIndex.objectiveRules(game)).contains(rules);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void settlementUsesPersistedPersonalEvidenceAndCannotBeOverwritten(boolean reactive) {
@@ -117,7 +130,7 @@ class JpaFutureEventEraIndexAdapterIT {
                                 new Outcome(erased, "x", 50),
                                 new Outcome(UUID.randomUUID(), "y", 30),
                                 new Outcome(UUID.randomUUID(), "z", 20)))));
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(activist, eraser)));
         eraIndex.open(new EraOpeningPublished(
                 game,
                 1,
@@ -182,7 +195,7 @@ class JpaFutureEventEraIndexAdapterIT {
 
     private UUID seedConnections(String json) {
         var game = UUID.randomUUID();
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(UUID.randomUUID())));
         assertThat(eraIndex.open(new EraOpeningPublished(game, 3, List.of()))).isTrue();
         assertThat(objectives.saveConnections(game, 3, json)).isOne();
         return game;
@@ -202,7 +215,7 @@ class JpaFutureEventEraIndexAdapterIT {
                         List.of(
                                 new EraOpeningPublished.Branch(outcome, 60, true),
                                 new EraOpeningPublished.Branch(UUID.randomUUID(), 40, true)))));
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(UUID.randomUUID())));
         assertThat(eraIndex.open(opening)).isTrue();
         var links = List.of(
                 new Link(UUID.randomUUID(), UUID.randomUUID(), 1), new Link(UUID.randomUUID(), UUID.randomUUID(), 2));
@@ -243,7 +256,7 @@ class JpaFutureEventEraIndexAdapterIT {
                         List.of(
                                 new EraOpeningPublished.Branch(outcome, 60, true),
                                 new EraOpeningPublished.Branch(UUID.randomUUID(), 40, true)))));
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(UUID.randomUUID())));
         assertThat(eraIndex.objectiveEras(game)).isEqualTo(5);
         assertThat(eraIndex.open(reference)).isTrue();
         var writing = new Writing(UUID.randomUUID(), event, outcome, 61);
@@ -280,7 +293,7 @@ class JpaFutureEventEraIndexAdapterIT {
     void settledEraRejectsNewReservationsAndWritings() {
         var game = UUID.randomUUID();
         var player = UUID.randomUUID();
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(UUID.randomUUID())));
         eraIndex.open(new EraOpeningPublished(game, 1, List.of()));
         eraIndex.complete(new EraResolutionCompleted(game, 1, List.of()));
 

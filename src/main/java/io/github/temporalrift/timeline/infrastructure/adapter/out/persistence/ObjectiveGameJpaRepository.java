@@ -14,7 +14,7 @@ interface ObjectiveGameJpaRepository extends Repository<ObjectiveGameEntity, UUI
     @Modifying
     @Transactional
     @Query(value = """
-            INSERT INTO objective_game(game_id,max_eras) VALUES (:gameId,:maxEras) ON CONFLICT DO NOTHING
+            INSERT INTO objective_game(game_id,rules) VALUES (:gameId,:rules) ON CONFLICT DO NOTHING
             """, nativeQuery = true)
-    void pinRules(UUID gameId, int maxEras);
+    void pinRules(UUID gameId, String rules);
 }
