@@ -48,6 +48,10 @@ interface SimulationExecutionJpaRepository extends Repository<SimulationExecutio
 
     Optional<Binding> findBindingById(short id);
 
+    // Include in-flight, delayed and failed deliveries across all partitions.
+    @Query(value = "SELECT count(*) FROM outbox_record WHERE status <> 'COMPLETED'", nativeQuery = true)
+    int pendingPublications();
+
     @Transactional
     @Lock(LockModeType.PESSIMISTIC_READ)
     Optional<Binding> findSharedBindingById(short id);

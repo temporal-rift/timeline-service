@@ -16,7 +16,6 @@ import io.github.temporalrift.timeline.domain.execution.ClockAdvance;
 import io.github.temporalrift.timeline.domain.execution.ClockOperation;
 import io.github.temporalrift.timeline.domain.execution.Execution;
 import io.github.temporalrift.timeline.domain.execution.ExecutionContextTestData;
-import io.github.temporalrift.timeline.infrastructure.adapter.out.outbox.OutboxEventJpaRepository;
 
 class SimulationPersistenceAdaptersTest {
 
@@ -70,13 +69,9 @@ class SimulationPersistenceAdaptersTest {
     @Test
     @DisplayName("the execution probe counts unrelayed outbox records")
     void outbox_countsIncompletePublications() {
-        var outbox = mock(OutboxEventJpaRepository.class);
-        BDDMockito.given(outbox.pendingPublications()).willReturn(3);
+        BDDMockito.given(repository.pendingPublications()).willReturn(3);
         var probe = new ExecutionProbeAdapter(
-                repository,
-                mock(ProcessedEventJpaRepository.class),
-                mock(ParadoxResolutionPhaseJpaRepository.class),
-                outbox);
+                repository, mock(ProcessedEventJpaRepository.class), mock(ParadoxResolutionPhaseJpaRepository.class));
         assertThat(probe.pendingPublications()).isEqualTo(3);
     }
 }

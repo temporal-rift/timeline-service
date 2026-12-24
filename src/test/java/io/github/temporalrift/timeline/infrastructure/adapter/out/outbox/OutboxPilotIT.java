@@ -1,34 +1,25 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.outbox;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import io.namastack.outbox.Outbox;
 import io.namastack.outbox.OutboxProcessingScheduler;
-import io.namastack.outbox.OutboxRecord;
 import io.namastack.outbox.OutboxRecordRepository;
 import io.namastack.outbox.processor.OutboxRecordProcessorChainInvoker;
-import org.apache.kafka.common.errors.ProducerFencedException;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,8 +39,6 @@ import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.kafka.support.converter.ByteArrayJacksonJsonMessageConverter;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
-import org.springframework.modulith.events.EventExternalizationConfiguration;
-import org.springframework.modulith.events.Externalized;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -73,7 +62,7 @@ import io.github.temporalrift.timeline.domain.port.out.SourceWatermarks;
             "spring.data.jpa.repositories.enabled=false",
             "management.tracing.export.zipkin.enabled=false",
             "spring.modulith.events.externalization.mode=outbox",
-            "namastack.outbox.multicaster.enabled=false",
+            "namastack.outbox.jdbc.schema-initialization.enabled=true",
             "namastack.outbox.processing.stop-on-first-failure=true",
             "namastack.outbox.polling.fixed.interval=1h",
             "namastack.outbox.instance.rebalance-interval=1h",
@@ -90,15 +79,8 @@ class OutboxPilotIT {
                 "org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration",
                 "org.springframework.boot.liquibase.autoconfigure.LiquibaseAutoConfiguration"
             })
-    @Import(ExecutionCheckpointAssembler.class)
+    @Import({ExecutionCheckpointAssembler.class, TimelineExternalization.class})
     static class Pilot {
-        @Bean
-        EventExternalizationConfiguration routing() {
-            return EventExternalizationConfiguration.externalizing()
-                    .select(EventExternalizationConfiguration.annotatedAsExternalized())
-                    .mapping(Fact.class, Fact::wireMessage)
-                    .build();
-        }
 
         @Bean
         DefaultKafkaProducerFactory<String, Object> producers(KafkaContainer kafka) {
@@ -139,7 +121,6 @@ class OutboxPilotIT {
         }
     }
 
-    @Externalized("timeline.events::#{gameId()}")
     public record Fact(String gameId, String eventId, int ordinal) {
         // The relay reconstructs a JSON object before conversion. Kafka exposes its Java type in a header.
         Message<?> wireMessage() {
@@ -150,12 +131,13 @@ class OutboxPilotIT {
 
         Message<?> message() {
             return MessageBuilder.withPayload(Map.of("ordinal", ordinal))
+                    .setHeader("spring.cloud.stream.sendto.destination", OutboxMessages.TIMELINE_EVENTS_TOPIC)
                     .setHeader("gameId", gameId)
                     .setHeader("eventId", eventId)
                     .setHeader("eventType", "PilotFact")
                     .setHeader("aggregateType", "Timeline")
                     .setHeader("aggregateId", gameId)
-                    .setHeader("version", 1)
+                    .setHeader("version", "1")
                     .setHeader("occurredAt", "2026-01-01T00:00:00Z")
                     .build();
         }
@@ -173,9 +155,6 @@ class OutboxPilotIT {
 
     @Autowired
     ApplicationEventPublisher events;
-
-    @Autowired
-    Outbox outbox;
 
     @Autowired
     OutboxRecordRepository records;
@@ -204,16 +183,12 @@ class OutboxPilotIT {
     @BeforeEach
     void reset() {
         jdbc.execute("truncate outbox_record");
-        jdbc.update(
-                "update outbox_partition set instance_id = (select instance_id from outbox_instance) where instance_id = 'replacement'");
+        jdbc.update("update outbox_partition set instance_id = (select instance_id from outbox_instance) "
+                + "where instance_id = 'replacement'");
     }
 
-    private void publish(boolean direct, Fact fact) {
-        if (direct) {
-            outbox.schedule(fact, fact.gameId());
-        } else {
-            events.publishEvent(fact);
-        }
+    private void publish(Fact fact) {
+        events.publishEvent(fact.message());
     }
 
     private void pending(int count) {
@@ -222,13 +197,12 @@ class OutboxPilotIT {
         assertThat(checkpoint.drained()).isEqualTo(count == 0);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void rollbackDoesNotReachTheBroker(boolean direct) {
+    @Test
+    void rollbackDoesNotReachTheBroker() {
         jdbc.execute("create table if not exists pilot_command(id text primary key)");
         tx.executeWithoutResult(status -> {
             jdbc.update("insert into pilot_command values (?)", game);
-            publish(direct, first);
+            publish(first);
             pending(1);
             status.setRollbackOnly();
         });
@@ -245,7 +219,7 @@ class OutboxPilotIT {
 
     @Test
     void checkpointCountsWorkEvenWhenAnotherInstanceOwnsEveryPartition() {
-        tx.executeWithoutResult(status -> publish(false, first));
+        tx.executeWithoutResult(status -> publish(first));
         int partitions = jdbc.update("update outbox_partition set instance_id = 'replacement', version = version + 1");
         assertThat(partitions).isPositive();
         for (int partition = 0; partition < partitions; partition++) {
@@ -257,7 +231,7 @@ class OutboxPilotIT {
 
     @Test
     void activeDelayedAndExhaustedAttemptsAllKeepTheCheckpointBusy() {
-        tx.executeWithoutResult(status -> publish(false, first));
+        tx.executeWithoutResult(status -> publish(first));
         pending(1);
         var checked = new AtomicBoolean();
         doAnswer(invocation -> {
@@ -286,7 +260,7 @@ class OutboxPilotIT {
 
     @Test
     void acknowledgedButUnconfirmedDeliveryKeepsItsIdentity() {
-        tx.executeWithoutResult(status -> publish(false, first));
+        tx.executeWithoutResult(status -> publish(first));
         var lost = new AtomicBoolean();
         doAnswer(invocation -> {
                     var result = (CompletableFuture<?>) invocation.callRealMethod();
@@ -308,14 +282,13 @@ class OutboxPilotIT {
                 .containsExactly(first.eventId(), first.eventId());
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void lateDuplicateAfterTakeoverPreservesFirstOccurrences(boolean direct) {
-        tx.executeWithoutResult(status -> publish(direct, first));
+    @Test
+    void lateDuplicateAfterTakeoverPreservesFirstOccurrences() {
+        tx.executeWithoutResult(status -> publish(first));
         var paused = new AtomicBoolean();
         doAnswer(invocation -> {
                     if (paused.compareAndSet(false, true)) {
-                        tx.executeWithoutResult(status -> publish(direct, second));
+                        tx.executeWithoutResult(status -> publish(second));
                         transferPartition();
                         for (var row : records.findIncompleteRecordsByRecordKey(game)) {
                             processor.process(row);
@@ -354,7 +327,24 @@ class OutboxPilotIT {
                         "--spring.datasource.url=" + postgres.getJdbcUrl(),
                         "--spring.datasource.username=" + postgres.getUsername(),
                         "--spring.datasource.password=" + postgres.getPassword(),
-                        "--spring.autoconfigure.exclude=io.namastack.outbox.config.OutboxCoreSchedulingAutoConfiguration");
+                        "--spring.autoconfigure.exclude="
+                                + "io.namastack.outbox.config.OutboxCoreSchedulingAutoConfiguration");
+    }
+
+    @Test
+    void clockSkewBetweenWritersCanReverseTwoIndependentlyCommittedRecords() {
+        tx.executeWithoutResult(status -> publish(first));
+        tx.executeWithoutResult(status -> publish(second));
+        // Model the later writer being one minute behind, with both records visible before polling.
+        jdbc.update("""
+                update outbox_record set created_at = created_at - interval '1 minute'
+                where payload::jsonb->'headers'->>'eventId' = ?
+                """, second.eventId());
+        scheduler.process();
+        pending(0);
+        assertThat(log().read(game))
+                .extracting(PilotLog.Entry::eventId)
+                .containsExactly(second.eventId(), first.eventId());
     }
 
     @Test
@@ -364,7 +354,7 @@ class OutboxPilotIT {
             var peerJdbc = peer.getBean(JdbcTemplate.class);
             assertThat(peerJdbc.getDataSource()).isNotSameAs(jdbc.getDataSource());
             tx.executeWithoutResult(outer -> {
-                publish(false, first);
+                publish(first);
                 pending(1);
                 CompletableFuture.runAsync(() -> {
                             peerTx.executeWithoutResult(inner -> {
@@ -373,7 +363,7 @@ class OutboxPilotIT {
                                                 Integer.class,
                                                 game))
                                         .isZero();
-                                peer.publishEvent(second);
+                                peer.publishEvent(second.message());
                             });
                             scheduler.process();
                             assertThat(log().read(game))
@@ -391,70 +381,25 @@ class OutboxPilotIT {
         }
     }
 
-    @Test
-    void producerEpochFencesTheSameStaleAttempt() {
-        tx.executeWithoutResult(status -> publish(false, first));
-        var stale = records.findIncompleteRecordsByRecordKey(game).getFirst();
-        long version = versionOf(stale);
-        Executable takeover = () -> {
-            tx.executeWithoutResult(status -> publish(false, second));
-            transferPartition();
-            for (var row : records.findIncompleteRecordsByRecordKey(game)) {
-                fencedSend(row, versionOf(row), () -> {});
-                assertThat(jdbc.update(
-                                "update outbox_record set status = 'COMPLETED', completed_at = now() where id = ?",
-                                row.getId()))
-                        .isOne();
-            }
-        };
-        var error = catchThrowable(() -> fencedSend(stale, version, takeover));
-        assertThat(error instanceof ExecutionException ? error.getCause() : error)
-                .isInstanceOf(ProducerFencedException.class);
-        pending(0);
-        assertThat(log().read(game))
-                .extracting(PilotLog.Entry::eventId)
-                .containsExactly(first.eventId(), second.eventId());
-    }
-
-    private long versionOf(OutboxRecord<?> row) {
-        return jdbc.queryForObject(
-                "select version from outbox_partition where partition_number = ?", Long.class, row.getPartition());
-    }
-
-    private void fencedSend(OutboxRecord<?> publication, long version, Executable afterCheck) throws Exception {
-        var fact = (Fact) publication.getPayload();
-        var row = OutboxEventEntity.pending(
-                UUID.randomUUID(), OutboxMessages.TIMELINE_EVENTS_TOPIC, fact.gameId(), "{}", "{}", Instant.EPOCH);
-        var delivery = new OutboxEventJpaRepository.Delivery(row, UUID.randomUUID());
-        var repo = mock(OutboxEventJpaRepository.class);
-        when(repo.owns(row.id(), delivery.token())).thenAnswer(invocation -> {
-            assertThat(versionOf(publication)).isEqualTo(version);
-            afterCheck.execute();
-            return true;
-        });
-        var message = MessageBuilder.fromMessage(fact.wireMessage())
-                .setHeader(KafkaHeaders.KEY, game)
-                .build();
-        assertThat(new FencedOutboxPublisher(template, repo).send(delivery, message))
-                .isTrue();
-    }
-
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void retryPreservesEmissionOrderEvenWithEqualCreationTimes(boolean tied) {
         var other = new Fact(UUID.randomUUID().toString(), UUID.randomUUID().toString(), 1);
         tx.executeWithoutResult(status -> {
-            publish(false, first);
+            publish(first);
             jdbc.update("update outbox_record set created_at = timestamp '2026-01-01' where record_key = ?", game);
-            publish(false, second);
-            publish(false, other);
+            publish(second);
+            publish(other);
             if (tied) {
                 jdbc.update("update outbox_record set created_at = timestamp '2026-01-01' where record_key = ?", game);
             }
         });
         var queued = records.findIncompleteRecordsByRecordKey(game);
         assertThat(queued)
-                .extracting(row -> ((Fact) row.getPayload()).eventId())
+                .extracting(row -> ((TimelinePublication) row.getPayload())
+                        .headers()
+                        .get("eventId")
+                        .toString())
                 .containsExactly(first.eventId(), second.eventId());
         assertThat(queued)
                 .allSatisfy(row ->
@@ -496,25 +441,14 @@ class OutboxPilotIT {
                 .containsExactly(first.eventId(), second.eventId());
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void matchesRelayWireRecord(boolean direct) {
-        var repo = mock(OutboxEventJpaRepository.class);
-        var serialized = OutboxMessages.serialize(mapper, first.message());
-        var row = OutboxEventEntity.pending(
-                UUID.randomUUID(),
-                OutboxMessages.TIMELINE_EVENTS_TOPIC,
-                game,
-                serialized.headers(),
-                serialized.payload(),
-                Instant.EPOCH);
-        var delivery = new OutboxEventJpaRepository.Delivery(row, UUID.randomUUID());
-        when(repo.claimNext()).thenReturn(Optional.of(delivery)).thenReturn(Optional.empty());
-        when(repo.owns(row.id(), delivery.token())).thenReturn(true);
-        when(repo.confirm(delivery)).thenReturn(true);
-        new OutboxRelay(repo, new FencedOutboxPublisher(template, repo), mapper).relay();
-        assertThat(log().read(game)).hasSize(1);
-        tx.executeWithoutResult(status -> publish(direct, first));
+    @Test
+    void matchesRelayWireRecord() throws Exception {
+        var baseline = MessageBuilder.fromMessage(first.wireMessage())
+                .setHeader(KafkaHeaders.TOPIC, OutboxMessages.TIMELINE_EVENTS_TOPIC)
+                .setHeader(KafkaHeaders.KEY, game)
+                .build();
+        template.send(baseline).get(10, TimeUnit.SECONDS);
+        tx.executeWithoutResult(status -> publish(first));
         pending(1);
         assertThat(records.findIncompleteRecordsByRecordKey(game)).hasSize(1);
         scheduler.process();

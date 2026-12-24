@@ -63,7 +63,34 @@
         <archunit-junit5.version>1.5.1</archunit-junit5.version>
     </properties>
 
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>io.namastack</groupId>
+                <artifactId>namastack-outbox-bom</artifactId>
+                <version>2.1.0</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.modulith</groupId>
+                <artifactId>spring-modulith-bom</artifactId>
+                <version>2.2.0</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
     <dependencies>
+        <dependency>
+            <groupId>org.springframework.modulith</groupId>
+            <artifactId>spring-modulith-starter-namastack</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.modulith</groupId>
+            <artifactId>spring-modulith-events-kafka</artifactId>
+        </dependency>
         <!-- Spec-only: bundles timeline-event's asyncapi.yml, no compiled code. -->
         <dependency>
             <groupId>io.github.temporal-rift</groupId>
@@ -164,9 +191,6 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
-        <!-- Producing generated timeline-event Message events uses spring-messaging's Message/MessageBuilder,
-             consumed by OutboxEventListener; no Spring Cloud Stream binder or Modulith externalization is
-             wired here (see pom.xml comment above / the governing design Decision 4). -->
         <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-messaging</artifactId>
@@ -380,73 +404,5 @@
         </plugins>
     </build>
 
-    <profiles>
-        <profile>
-            <id>outbox-pilot</id>
-            <properties>
-                <pilot.modulith.version>2.2.0</pilot.modulith.version>
-                <pilot.namastack.version>2.1.0</pilot.namastack.version>
-            </properties>
-            <dependencyManagement>
-                <dependencies>
-                    <dependency>
-                        <groupId>io.namastack</groupId>
-                        <artifactId>namastack-outbox-bom</artifactId>
-                        <version>${pilot.namastack.version}</version>
-                        <type>pom</type>
-                        <scope>import</scope>
-                    </dependency>
-                </dependencies>
-            </dependencyManagement>
-            <dependencies>
-                <dependency>
-                    <groupId>org.springframework.modulith</groupId>
-                    <artifactId>spring-modulith-starter-namastack</artifactId>
-                    <version>${pilot.modulith.version}</version>
-                    <scope>test</scope>
-                </dependency>
-                <dependency>
-                    <groupId>org.springframework.modulith</groupId>
-                    <artifactId>spring-modulith-events-kafka</artifactId>
-                    <version>${pilot.modulith.version}</version>
-                    <scope>test</scope>
-                </dependency>
-            </dependencies>
-            <build>
-                <plugins>
-                    <plugin>
-                        <groupId>com.diffplug.spotless</groupId>
-                        <artifactId>spotless-maven-plugin</artifactId>
-                        <configuration>
-                            <java>
-                                <includes combine.children="append">
-                                    <include>src/pilot/java/**/*.java</include>
-                                </includes>
-                            </java>
-                        </configuration>
-                    </plugin>
-                    <plugin>
-                        <groupId>org.codehaus.mojo</groupId>
-                        <artifactId>build-helper-maven-plugin</artifactId>
-                        <version>3.6.1</version>
-                        <executions>
-                            <execution>
-                                <id>outbox-pilot</id>
-                                <phase>generate-test-sources</phase>
-                                <goals>
-                                    <goal>add-test-source</goal>
-                                </goals>
-                                <configuration>
-                                    <sources>
-                                        <source>src/pilot/java</source>
-                                    </sources>
-                                </configuration>
-                            </execution>
-                        </executions>
-                    </plugin>
-                </plugins>
-            </build>
-        </profile>
-    </profiles>
 
 </project>

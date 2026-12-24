@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -164,7 +165,7 @@ class JpaPortContractIT
     JdbcTemplate jdbcTemplate;
 
     @Test
-    void gameplayCatalogExcludesControlTablesAndOrdersEventsBeforeClaims() throws IOException {
+    void gameplayCatalogIncludesPublicationsButPreservesClusterOwnership() throws IOException {
         var catalog =
                 new ClassPathResource("operations/gameplay-tables.sql").getContentAsString(StandardCharsets.UTF_8);
         var commands = jdbcTemplate.queryForMap(catalog);
@@ -173,7 +174,43 @@ class JpaPortContractIT
                         .contains(".game_membership")
                         .doesNotContain(".simulation_", ".databasechangelog"));
         assertThat(commands.get("discard_sql").toString())
-                .containsSubsequence("outbox_events", "outbox_delivery_claim");
+                .contains("outbox_record")
+                .doesNotContain("outbox_instance", "outbox_partition");
+    }
+
+    @Test
+    void cutoverRequiresACompleteDrainInBothDirections() throws IOException {
+        var guard = new ClassPathResource("operations/relay-drained.sql").getContentAsString(StandardCharsets.UTF_8);
+        jdbcTemplate.execute(guard);
+        try {
+            jdbcTemplate.execute("CREATE TABLE outbox_events(status text)");
+            jdbcTemplate.execute("CREATE TABLE outbox_delivery_claim(event_id uuid)");
+            jdbcTemplate.update("INSERT INTO outbox_events VALUES ('PENDING')");
+            assertThatThrownBy(() -> jdbcTemplate.execute(guard))
+                    .rootCause()
+                    .hasMessageContaining("Legacy publications");
+            jdbcTemplate.update("UPDATE outbox_events SET status='SENT'");
+            jdbcTemplate.update("INSERT INTO outbox_delivery_claim VALUES (gen_random_uuid())");
+            assertThatThrownBy(() -> jdbcTemplate.execute(guard))
+                    .rootCause()
+                    .hasMessageContaining("Legacy delivery claims");
+            jdbcTemplate.update("DELETE FROM outbox_delivery_claim");
+            jdbcTemplate.execute(guard);
+            jdbcTemplate.update("""
+                    INSERT INTO outbox_record(id,status,record_key,record_type,payload,created_at,
+                        failure_count,next_retry_at,partition_no,handler_id)
+                    VALUES ('sample','FAILED','game','sample','{}',now(),4,now(),0,'sample')
+                    """);
+            assertThat(probe.pendingPublications()).isOne();
+            assertThatThrownBy(() -> jdbcTemplate.execute(guard))
+                    .rootCause()
+                    .hasMessageContaining("Namastack publications");
+            jdbcTemplate.update("UPDATE outbox_record SET status='COMPLETED', completed_at=now()");
+            jdbcTemplate.execute(guard);
+            assertThat(probe.pendingPublications()).isZero();
+        } finally {
+            jdbcTemplate.execute("DROP TABLE IF EXISTS outbox_delivery_claim, outbox_events");
+        }
     }
 
     @Test
@@ -198,7 +235,7 @@ class JpaPortContractIT
         jdbcTemplate.execute("TRUNCATE TABLE simulation_seat, simulation_execution, simulation_clock_operation, "
                 + "simulation_closed_execution, simulation_closed_game, simulation_event_fence, "
                 + "game_membership, processed_events, paradox_resolution_phase, "
-                + "weaver_publication, round_handoff, round_game_state, outbox_events, outbox_delivery_claim");
+                + "weaver_publication, round_handoff, round_game_state, outbox_record");
     }
 
     @Override

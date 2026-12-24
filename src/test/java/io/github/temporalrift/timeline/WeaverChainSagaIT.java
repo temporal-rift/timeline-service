@@ -112,7 +112,7 @@ class WeaverChainSagaIT {
             assertThat(chain.pendingLink().outcomeId()).isEqualTo(outcome);
         });
         assertThat(jdbcTemplate.queryForList(
-                        "SELECT headers->>'eventType' FROM outbox_events WHERE message_key=?",
+                        "SELECT payload::jsonb->'headers'->>'eventType' FROM outbox_record WHERE record_key=?",
                         String.class,
                         game.toString()))
                 .doesNotContain(CHAIN_LINK_ADDED);

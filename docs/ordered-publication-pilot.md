@@ -1,6 +1,6 @@
 # Ordered publication pilot
 
-**Advance Spring Modulith 2.2.0 with Namastack JDBC 2.1.0 to a cutover rehearsal.**
+**Pilot baseline for Spring Modulith 2.2.0 with Namastack JDBC 2.1.0**
 All 13 cases passed with no errors or skips. The stock path preserved
 A1 then A2 through a tied timestamp and a retry.
 A forced takeover still produced a late copy of A1. Keep the existing relay
@@ -67,21 +67,21 @@ decision supported by consumer evidence.
 
 ## Reproduction
 
-Run these commands separately with Docker available.
+The [historical pilot](https://github.com/temporal-rift/timeline-service/pull/261)
+compared the two registration paths and the previous fenced transport.
+The service suite now exercises the production Spring Modulith path directly.
+Run these commands with Docker available.
 
 ```sh
-mvn clean verify -Dtest=OutboxRelayTest,OutboxEventListenerTest,ExecutionCheckpointAssemblerTest,InMemoryPortContractTest -Dit.test=OutboxOrderingIT,JpaPortContractIT
-mvn -Poutbox-pilot dependency:tree "-Dincludes=io.namastack:*,org.springframework.modulith:*"
-mvn clean verify -Poutbox-pilot -Dit.test=OutboxPilotIT
+mvn dependency:tree "-Dincludes=io.namastack:*,org.springframework.modulith:*"
+mvn clean verify -Dtest=ExecutionCheckpointAssemblerTest,InMemoryPortContractTest -Dit.test=OutboxPilotIT,JpaPortContractIT,AnnihilationResolvedIT,InMemoryRuntimeIT
 ```
 
-The pilot profile adds test sources and test dependencies only. Use a clean
-build when switching profiles. No production producer, schema or topic changes
-are required. The original baseline ran 99 tests. Check that the tree resolves
+The original baseline ran 99 tests. Check that the tree resolves
 all Namastack modules to 2.1.0 through the imported BOM and all Modulith
 modules to 2.2.0. The starter alone selects Namastack 1.10.1.
 The wire comparison uses a synthetic timeline fact
-with all seven envelope headers and the real relay and producer converter.
+with all seven envelope headers and the producer converter.
 
 The pilot uses Spring Boot and Spring Kafka 4.2.1, Kafka clients 4.4.0,
 PostgreSQL JDBC 42.7.15, Testcontainers 2.0.5, Spring Modulith 2.2.0 and
@@ -114,8 +114,8 @@ adds another initialization, ownership read and transaction attempt. These
 are operation counts, not a latency or throughput benchmark. Caching a producer
 across owners would defeat the fence.
 
-The current relay polls every second, claims up to 100 records per sweep
-and recovers abandoned claims after two minutes. Namastack adds an instance
+The previous relay polled every second, claimed up to 100 records per sweep
+and recovered abandoned claims after two minutes. Namastack adds an instance
 registry, heartbeats, partition assignment and rebalancing. The pilot forces
 the ownership transfer in PostgreSQL and runs the replacement through the
 same processor chain. It does not measure cluster failure detection time.
@@ -133,6 +133,28 @@ the original event ID per logical consumer in the transaction applying the
 effect. Game session and read ingestion already check these claims. Duplicate
 suppression cannot repair an inverted pair of different events.
 
+## Service integration
+
+The service uses the Modulith recorder in the mutation transaction. Only
+the durable Timeline envelope is externalized. A game ID selects the record
+key and the Kafka key. The mapper reconstructs the JSON object and preserves
+header iteration order because the Kafka converter encodes header types in
+that order. The in-memory host retains its own transactional simulation sink.
+
+The integration suite models a second writer one minute behind by moving
+the second record's creation time back before polling. Both records have
+committed. The broker sees A2 then A1. Strict processing orders visible
+records by stored creation time and ID. It cannot infer causal order across
+hosts from those fields. This experiment uses independent transactions.
+Do not use timestamps alone as evidence that an era is complete.
+
+Single-slot resolution now waits for all three round replays. Game checks the
+specific result IDs declared at closure. On the recovery path, the replacement
+relay's Annihilation result was parked while the closure reached Game. The
+era remained unscored. Replaying the same result twice produced one three-point
+credit, matching the previous relay. Block cutover if any other consumer needs
+distinct events in a causal order that the writer does not enforce.
+
 ## Cutover and rollback prerequisites
 
 1. Rehearse on an isolated broker. Verify that every consumer claims the
@@ -146,9 +168,6 @@ suppression cannot repair an inverted pair of different events.
 3. Stop all old publishers, fence paused instances and revoke their ability to
    restart. Switch the writer and relay together while ingress remains paused.
    Check the empty backlog, then resume gradually and reconcile again.
-4. To reverse, pause writers again. Drain and fence the candidate before
-   restoring the old writer. If draining is impossible, stop both publishers,
-   preserve the source rows and transactionally import outstanding intents
-   into the old queue in original sequence with unchanged IDs and wire data.
-   Reconcile the import by ID before enabling only the old relay. Keep ingress
-   paused if order or completeness cannot be proved. Never discard failed rows.
+4. For rollback, follow the [cutover procedure](../ROLLOUT.md). If draining
+   fails, keep ingress paused and recover outstanding deliveries on the
+   outgoing version before switching. Never discard failed rows.

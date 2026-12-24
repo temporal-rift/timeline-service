@@ -657,8 +657,9 @@ class ResolutionWalkingSkeletonIT {
                                 "SELECT count(*) FROM processed_events WHERE event_id = ?", Integer.class, started))
                         .isOne());
         assertThat(jdbcTemplate.queryForObject(
-                        "SELECT count(*) FROM outbox_events "
-                                + "WHERE message_key=? AND headers->>'eventType'='EraResolutionCompleted'",
+                        "SELECT count(*) FROM outbox_record "
+                                + "WHERE record_key=? AND payload::jsonb->'headers'->>'eventType'="
+                                + "'EraResolutionCompleted'",
                         Integer.class,
                         game.toString()))
                 .isZero();
@@ -708,7 +709,9 @@ class ResolutionWalkingSkeletonIT {
                                 duplicateStart))
                         .isEqualTo(2));
         var recorded = jdbcTemplate.queryForList(
-                "SELECT headers->>'eventType' FROM outbox_events WHERE message_key=?", String.class, game.toString());
+                "SELECT payload::jsonb->'headers'->>'eventType' FROM outbox_record WHERE record_key=?",
+                String.class,
+                game.toString());
         assertThat(recorded).containsOnlyOnce("RoundResolutionSettled", OUTCOME_APPLIED, ERA_RESOLUTION_COMPLETED);
         var messages = messagesFor(game);
         assertThat(eventTypesOf(messages))

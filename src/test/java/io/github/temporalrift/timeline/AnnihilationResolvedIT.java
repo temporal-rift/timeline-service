@@ -133,7 +133,7 @@ class AnnihilationResolvedIT {
 
     private int publicationCount(UUID game) {
         return jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM outbox_events WHERE message_key = ?", Integer.class, game.toString());
+                "SELECT COUNT(*) FROM outbox_record WHERE record_key = ?", Integer.class, game.toString());
     }
 
     @Test
@@ -159,7 +159,8 @@ class AnnihilationResolvedIT {
                         () -> assertThat(collector.eventTypesFor(game)).containsOnlyOnce(ERA_RESOLUTION_COMPLETED));
         assertThat(handoffs.lock(last)).isEqualTo(Handoff.PROCESSED.requestResolution());
         assertThat(jdbcTemplate.queryForObject(
-                        "SELECT COUNT(*) FROM outbox_events WHERE message_key = ? AND headers->>'eventType' = ?",
+                        "SELECT COUNT(*) FROM outbox_record WHERE record_key = ? "
+                                + "AND payload::jsonb->'headers'->>'eventType' = ?",
                         Integer.class,
                         game.toString(),
                         ERA_RESOLUTION_COMPLETED))

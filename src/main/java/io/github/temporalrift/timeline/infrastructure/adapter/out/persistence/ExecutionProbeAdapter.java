@@ -7,7 +7,6 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import io.github.temporalrift.timeline.domain.port.out.ExecutionProbe;
-import io.github.temporalrift.timeline.infrastructure.adapter.out.outbox.OutboxEventJpaRepository;
 
 @Component
 @ConditionalOnProperty(name = "game.simulation.enabled", havingValue = "true")
@@ -20,16 +19,13 @@ class ExecutionProbeAdapter implements ExecutionProbe {
     private final SimulationExecutionJpaRepository executions;
     private final ProcessedEventJpaRepository processedEvents;
     private final ParadoxResolutionPhaseJpaRepository phases;
-    private final OutboxEventJpaRepository outbox;
 
     ExecutionProbeAdapter(
             SimulationExecutionJpaRepository executions,
             ProcessedEventJpaRepository processedEvents,
-            ParadoxResolutionPhaseJpaRepository phases,
-            OutboxEventJpaRepository outbox) {
+            ParadoxResolutionPhaseJpaRepository phases) {
         this.processedEvents = processedEvents;
         this.phases = phases;
-        this.outbox = outbox;
         this.executions = executions;
     }
 
@@ -49,6 +45,6 @@ class ExecutionProbeAdapter implements ExecutionProbe {
 
     @Override
     public int pendingPublications() {
-        return outbox.pendingPublications();
+        return executions.pendingPublications();
     }
 }
