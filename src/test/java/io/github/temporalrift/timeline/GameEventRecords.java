@@ -73,20 +73,27 @@ public final class GameEventRecords {
                         outcome(outcomeC, "c", probabilityC)));
     }
 
-    public static Map<String, Object> cardPlayed(
-            UUID gameId, UUID eventId, int eraNumber, UUID targetEventId, String cardType, UUID targetOutcomeId) {
-        var payload = new LinkedHashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", 1);
-        payload.put("playerId", new UUID(gameId.getMostSignificantBits(), 7));
-        payload.put("cardInstanceId", new UUID(gameId.getMostSignificantBits(), 8));
-        payload.put("cardType", cardType);
-        payload.put("grade", "II");
-        payload.put("targetEventId", targetEventId);
-        payload.put("sourceOutcomeId", null);
-        payload.put("targetOutcomeId", targetOutcomeId);
-        return envelope(gameId, "CardPlayed", eventId, payload);
+    public static Map<String, Object> frozenRound(
+            UUID gameId, int era, int round, List<?> plans, List<?> cancellations) {
+        var request = envelope(
+                gameId,
+                "RoundResolutionRequested",
+                UUID.randomUUID(),
+                Map.of(
+                        "gameId",
+                        gameId,
+                        "eraNumber",
+                        era,
+                        "roundNumber",
+                        round,
+                        "actionMode",
+                        "TWO_SLOT",
+                        "plans",
+                        plans,
+                        "cancelledSlots",
+                        cancellations));
+        request.put("topic", "game.round-resolution");
+        return request;
     }
 
     public static Map<String, Object> actionRoundClosed(UUID gameId, UUID eventId, int eraNumber, int roundNumber) {

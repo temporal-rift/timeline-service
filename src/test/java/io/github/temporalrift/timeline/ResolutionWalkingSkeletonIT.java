@@ -61,9 +61,7 @@ class ResolutionWalkingSkeletonIT {
 
         publishEraStarted(gameId, eraNumber);
         publishEventsDrawn(gameId, eraNumber, futureEventId, winnerOutcomeId, 70, loserOutcomeId, 30);
-        publishActionRoundClosed(gameId, eraNumber, 1);
-        publishActionRoundClosed(gameId, eraNumber, 2);
-        publishActionRoundClosed(gameId, eraNumber, 3);
+        publishRounds(gameId, eraNumber, List.of());
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -113,9 +111,7 @@ class ResolutionWalkingSkeletonIT {
         publishEraStarted(gameId, eraNumber);
         publishEventsDrawn(gameId, eraNumber, futureEventId, winnerOutcomeId, 60, loserOutcomeId, 40);
         awaitFutureEventIndexed(gameId, eraNumber);
-        publishActionRoundClosed(gameId, eraNumber, 1);
-        publishActionRoundClosed(gameId, eraNumber, 2);
-        publishActionRoundClosed(gameId, eraNumber, 3);
+        publishRounds(gameId, eraNumber, List.of());
         publishResolutionStarted(gameId, eraNumber, resolutionEventId);
 
         await().atMost(Duration.ofSeconds(30))
@@ -149,15 +145,11 @@ class ResolutionWalkingSkeletonIT {
         awaitFutureEventIndexed(gameId, eraNumber);
 
         // Configured push-shift is +20 (application.yml game.rules.probability.push-shift): 35 + 20 = 55,
-        // enough to overtake the initial 50-probability winner. CardPlayed only buffers the shift —
-        // ActionRoundClosed triggers the priority-ordered replay that actually applies it — then
-        // ResolutionStarted follows with no synchronization in between: RoundResolutionGameEventHandler
-        // handles all three event types on the same consumer group/partition, so Kafka's in-partition
-        // ordering alone (not a test-only wait) guarantees the shift is applied before resolution runs.
-        publishCardPlayed(gameId, eraNumber, futureEventId, "PUSH", null, pushedOutcomeId);
-        publishActionRoundClosed(gameId, eraNumber, 1);
-        publishActionRoundClosed(gameId, eraNumber, 2);
-        publishActionRoundClosed(gameId, eraNumber, 3);
+        // enough to overtake the initial 50-probability winner.
+        publishRounds(
+                gameId,
+                eraNumber,
+                List.of(cardPlan(UUID.randomUUID(), futureEventId, "PUSH", "II", pushedOutcomeId, null)));
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -192,10 +184,10 @@ class ResolutionWalkingSkeletonIT {
                 gameId, eraNumber, futureEventId, initialWinnerOutcomeId, 60, pushedOutcomeId, 35, thirdOutcomeId, 5);
         awaitFutureEventIndexed(gameId, eraNumber);
 
-        publishCardPlayed(gameId, eraNumber, futureEventId, "PUSH", "III", null, pushedOutcomeId);
-        publishActionRoundClosed(gameId, eraNumber, 1);
-        publishActionRoundClosed(gameId, eraNumber, 2);
-        publishActionRoundClosed(gameId, eraNumber, 3);
+        publishRounds(
+                gameId,
+                eraNumber,
+                List.of(cardPlan(UUID.randomUUID(), futureEventId, "PUSH", "III", pushedOutcomeId, null)));
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -231,21 +223,12 @@ class ResolutionWalkingSkeletonIT {
         awaitFutureEventIndexed(gameId, eraNumber);
 
         var suppressingPlayerId = UUID.randomUUID();
-        publishCardPlayed(
-                gameId, eraNumber, futureEventId, "AMPLIFY", "II", null, null, UUID.randomUUID(), suppressingPlayerId);
-        publishCardPlayed(
+        publishRounds(
                 gameId,
                 eraNumber,
-                futureEventId,
-                "SUPPRESS",
-                "II",
-                null,
-                initialWinnerOutcomeId,
-                suppressingPlayerId,
-                null);
-        publishActionRoundClosed(gameId, eraNumber, 1);
-        publishActionRoundClosed(gameId, eraNumber, 2);
-        publishActionRoundClosed(gameId, eraNumber, 3);
+                List.of(
+                        cardPlan(UUID.randomUUID(), futureEventId, "AMPLIFY", "II", null, suppressingPlayerId),
+                        cardPlan(suppressingPlayerId, futureEventId, "SUPPRESS", "II", initialWinnerOutcomeId, null)));
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -283,10 +266,8 @@ class ResolutionWalkingSkeletonIT {
                                 eraNumber))
                         .isEqualTo(2));
 
-        publishCardPlayed(gameId, eraNumber, stalledEventId, "STALL", null, null);
-        publishActionRoundClosed(gameId, eraNumber, 1);
-        publishActionRoundClosed(gameId, eraNumber, 2);
-        publishActionRoundClosed(gameId, eraNumber, 3);
+        publishRounds(
+                gameId, eraNumber, List.of(cardPlan(UUID.randomUUID(), stalledEventId, "STALL", "II", null, null)));
         publishResolutionStarted(gameId, eraNumber, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30))
@@ -327,9 +308,7 @@ class ResolutionWalkingSkeletonIT {
         // The one-era delay is spent: resolving era 2 directly (its era-index entry already exists from the
         // carry-over above) must produce a normal OUTCOME_APPLIED, proving the event doesn't stay stalled
         // forever.
-        publishActionRoundClosed(gameId, eraNumber + 1, 1);
-        publishActionRoundClosed(gameId, eraNumber + 1, 2);
-        publishActionRoundClosed(gameId, eraNumber + 1, 3);
+        publishRounds(gameId, eraNumber + 1, List.of());
         publishResolutionStarted(gameId, eraNumber + 1, UUID.randomUUID());
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
@@ -469,59 +448,48 @@ class ResolutionWalkingSkeletonIT {
                                                 probability3))))));
     }
 
-    private void publishCardPlayed(
-            UUID gameId,
-            int eraNumber,
-            UUID targetEventId,
-            String cardType,
-            UUID sourceOutcomeId,
-            UUID targetOutcomeId) {
-        publishCardPlayed(gameId, eraNumber, targetEventId, cardType, "II", sourceOutcomeId, targetOutcomeId);
+    private static Map<String, Object> cardPlan(
+            UUID actor, UUID event, String kind, String grade, UUID outcome, UUID player) {
+        var card = new HashMap<String, Object>();
+        card.put("cardInstanceId", UUID.randomUUID());
+        card.put("cardType", kind);
+        card.put("grade", grade);
+        card.put("targetEventId", event);
+        if (outcome != null) {
+            card.put("targetOutcomeId", outcome);
+        }
+        if (player != null) {
+            card.put("targetPlayerId", player);
+        }
+        return Map.of("playerId", actor, "card", card);
     }
 
-    private void publishCardPlayed(
-            UUID gameId,
-            int eraNumber,
-            UUID targetEventId,
-            String cardType,
-            String grade,
-            UUID sourceOutcomeId,
-            UUID targetOutcomeId) {
-        publishCardPlayed(
-                gameId,
-                eraNumber,
-                targetEventId,
-                cardType,
-                grade,
-                sourceOutcomeId,
-                targetOutcomeId,
-                UUID.randomUUID(),
-                null);
-    }
-
-    private void publishCardPlayed(
-            UUID gameId,
-            int eraNumber,
-            UUID targetEventId,
-            String cardType,
-            String grade,
-            UUID sourceOutcomeId,
-            UUID targetOutcomeId,
-            UUID playerId,
-            UUID targetPlayerId) {
-        var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", 1);
-        payload.put("playerId", playerId);
-        payload.put("cardInstanceId", UUID.randomUUID());
-        payload.put("cardType", cardType);
-        payload.put("grade", grade);
-        payload.put("targetEventId", targetEventId);
-        payload.put("sourceOutcomeId", sourceOutcomeId);
-        payload.put("targetOutcomeId", targetOutcomeId);
-        payload.put("targetPlayerId", targetPlayerId);
-        publish(gameId, "CardPlayed", payload);
+    private void publishRounds(UUID game, int era, List<Map<String, Object>> firstRound) {
+        publish(game, "RoundActionModeSelected", Map.of("gameId", game, "actionMode", "TWO_SLOT"));
+        var passes = firstRound.isEmpty()
+                ? List.of(Map.of("playerId", UUID.randomUUID()))
+                : firstRound.stream()
+                        .map(plan -> Map.of("playerId", plan.get("playerId")))
+                        .toList();
+        for (int round = 1; round <= 3; round++) {
+            publish(
+                    game,
+                    "RoundResolutionRequested",
+                    Map.of(
+                            "gameId",
+                            game,
+                            "eraNumber",
+                            era,
+                            "roundNumber",
+                            round,
+                            "actionMode",
+                            "TWO_SLOT",
+                            "plans",
+                            round == 1 && !firstRound.isEmpty() ? firstRound : passes,
+                            "cancelledSlots",
+                            List.of()));
+            publishActionRoundClosed(game, era, round);
+        }
     }
 
     @Test
@@ -529,6 +497,7 @@ class ResolutionWalkingSkeletonIT {
         var game = UUID.randomUUID();
         var event = UUID.randomUUID();
         var player = UUID.randomUUID();
+        var eraser = UUID.randomUUID();
         var x = UUID.randomUUID();
         var y = UUID.randomUUID();
         var z = UUID.randomUUID();
@@ -541,9 +510,11 @@ class ResolutionWalkingSkeletonIT {
                         "lobbyId",
                         UUID.randomUUID(),
                         "players",
-                        List.of(Map.of("playerId", player, "playerName", "actor")),
+                        List.of(
+                                Map.of("playerId", player, "playerName", "actor"),
+                                Map.of("playerId", eraser, "playerName", "eraser")),
                         "totalFactions",
-                        1,
+                        2,
                         "deckSize",
                         30,
                         "objectiveMarkRules",
@@ -563,7 +534,7 @@ class ResolutionWalkingSkeletonIT {
                 case 2 ->
                     Map.of(
                             "playerId",
-                            UUID.randomUUID(),
+                            eraser,
                             "special",
                             Map.of("specialAction", "ANNIHILATE", "targetEventId", event, "targetOutcomeId", x));
                 default -> Map.of("playerId", player);
@@ -578,7 +549,7 @@ class ResolutionWalkingSkeletonIT {
                     "actionMode",
                     "TWO_SLOT",
                     "plans",
-                    List.of(plan),
+                    round == 2 ? List.of(Map.of("playerId", player), plan) : List.of(plan, Map.of("playerId", eraser)),
                     "cancelledSlots",
                     List.of());
             publish(game, "RoundResolutionRequested", input);
@@ -616,10 +587,11 @@ class ResolutionWalkingSkeletonIT {
                 .containsEntry("activeLinks", confirmed)
                 .containsEntry("confirmedHistory", confirmed);
         assertThat(messages.get(indexOfEventType(messages, ERA_RESOLUTION_COMPLETED))
-                        .payload())
-                .containsEntry(
-                        "objectiveEvaluations",
-                        List.of(Map.of(
+                        .payload()
+                        .get("objectiveEvaluations"))
+                .asList()
+                .containsExactlyInAnyOrder(
+                        Map.of(
                                 "eventId",
                                 event.toString(),
                                 "playerId",
@@ -629,7 +601,18 @@ class ResolutionWalkingSkeletonIT {
                                 "qualified",
                                 true,
                                 "reason",
-                                "QUALIFIED")));
+                                "QUALIFIED"),
+                        Map.of(
+                                "eventId",
+                                event.toString(),
+                                "playerId",
+                                eraser.toString(),
+                                "targetOutcomeId",
+                                x.toString(),
+                                "qualified",
+                                true,
+                                "reason",
+                                "QUALIFIED"));
         assertThat(messages.get(indexOfEventType(messages, "AnnihilationResolved"))
                         .payload())
                 .containsEntry("wasSoleLeading", true);
@@ -646,9 +629,44 @@ class ResolutionWalkingSkeletonIT {
         var event = UUID.randomUUID();
         var y = UUID.randomUUID();
         var player = UUID.randomUUID();
+        publish(
+                game,
+                "GameStarted",
+                Map.of(
+                        "gameId",
+                        game,
+                        "lobbyId",
+                        UUID.randomUUID(),
+                        "players",
+                        List.of(Map.of("playerId", player, "playerName", "actor")),
+                        "totalFactions",
+                        1,
+                        "deckSize",
+                        30,
+                        "objectiveMarkRules",
+                        Map.of("maxEras", 5, "maxMarksPerEra", 1)));
         publish(game, "RoundActionModeSelected", Map.of("gameId", game, "actionMode", "TWO_SLOT"));
         publishEraStarted(game, 1);
         publishEventsDrawnThreeOutcomes(game, 1, event, y, 40, UUID.randomUUID(), 30, UUID.randomUUID(), 30);
+        for (int round = 1; round <= 2; round++) {
+            publish(
+                    game,
+                    "RoundResolutionRequested",
+                    Map.of(
+                            "gameId",
+                            game,
+                            "eraNumber",
+                            1,
+                            "roundNumber",
+                            round,
+                            "actionMode",
+                            "TWO_SLOT",
+                            "plans",
+                            List.of(Map.of("playerId", player)),
+                            "cancelledSlots",
+                            List.of()));
+            publishActionRoundClosed(game, 1, round);
+        }
         publishActionRoundClosed(game, 1, 3);
         var started = UUID.randomUUID();
         publishResolutionStarted(game, 1, started);
@@ -712,10 +730,13 @@ class ResolutionWalkingSkeletonIT {
                 "SELECT payload::jsonb->'headers'->>'eventType' FROM outbox_record WHERE record_key=?",
                 String.class,
                 game.toString());
-        assertThat(recorded).containsOnlyOnce("RoundResolutionSettled", OUTCOME_APPLIED, ERA_RESOLUTION_COMPLETED);
+        assertThat(recorded).containsOnlyOnce(OUTCOME_APPLIED, ERA_RESOLUTION_COMPLETED);
+        assertThat(recorded).filteredOn("RoundResolutionSettled"::equals).hasSize(3);
         var messages = messagesFor(game);
+        assertThat(eventTypesOf(messages)).containsOnlyOnce(OUTCOME_APPLIED, ERA_RESOLUTION_COMPLETED);
         assertThat(eventTypesOf(messages))
-                .containsOnlyOnce("RoundResolutionSettled", OUTCOME_APPLIED, ERA_RESOLUTION_COMPLETED);
+                .filteredOn("RoundResolutionSettled"::equals)
+                .hasSize(3);
         assertThat(probabilityOf(
                         messages.get(indexOfEventType(messages, OUTCOME_APPLIED))
                                 .payload(),
@@ -727,11 +748,6 @@ class ResolutionWalkingSkeletonIT {
         publish(gameId, "ResolutionStarted", Map.of("gameId", gameId, "eraNumber", eraNumber), eventId);
     }
 
-    /**
-     * the round-action ordering design: {@code CardPlayed}/{@code SpecialActionPlayed} are now
-     * buffered, not applied immediately — a round's effects only take place once its {@code ActionRoundClosed}
-     * triggers the priority-ordered replay.
-     */
     private void publishActionRoundClosed(UUID gameId, int eraNumber, int roundNumber) {
         publish(
                 gameId,

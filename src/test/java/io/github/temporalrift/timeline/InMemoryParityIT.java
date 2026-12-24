@@ -76,7 +76,24 @@ class InMemoryParityIT {
         var futureEventId = UUID.randomUUID();
         var outcomes = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
         var players = List.of(ExecutionContextTestData.PLAYER_0, ExecutionContextTestData.PLAYER_1);
+        var push = Map.of(
+                "cardInstanceId",
+                UUID.randomUUID(),
+                "cardType",
+                "PUSH",
+                "grade",
+                "II",
+                "targetEventId",
+                futureEventId,
+                "targetOutcomeId",
+                outcomes.get(1));
+        var passes = players.stream().map(player -> Map.of("playerId", player)).toList();
         var inbound = List.of(
+                GameEventRecords.envelope(
+                        gameId,
+                        "RoundActionModeSelected",
+                        UUID.randomUUID(),
+                        Map.of("gameId", gameId, "actionMode", "TWO_SLOT")),
                 GameEventRecords.eraStarted(gameId, UUID.randomUUID(), 1, players),
                 GameEventRecords.threeOutcomeEventDrawn(
                         gameId,
@@ -89,9 +106,16 @@ class InMemoryParityIT {
                         30,
                         outcomes.get(2),
                         20),
-                GameEventRecords.cardPlayed(gameId, UUID.randomUUID(), 1, futureEventId, "PUSH", outcomes.get(1)),
+                GameEventRecords.frozenRound(
+                        gameId,
+                        1,
+                        1,
+                        List.of(Map.of("playerId", players.getFirst(), "card", push), passes.getLast()),
+                        List.of()),
                 GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 1),
+                GameEventRecords.frozenRound(gameId, 1, 2, passes, List.of()),
                 GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 2),
+                GameEventRecords.frozenRound(gameId, 1, 3, passes, List.of()),
                 GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 3),
                 GameEventRecords.resolutionStarted(gameId, UUID.randomUUID(), 1));
 
