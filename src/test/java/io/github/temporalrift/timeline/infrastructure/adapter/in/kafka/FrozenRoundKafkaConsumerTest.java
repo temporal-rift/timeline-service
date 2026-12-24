@@ -109,6 +109,28 @@ class FrozenRoundKafkaConsumerTest {
     }
 
     @Test
+    void rejectsMissingOrMisplacedNullifyTargetsEvenWithAnEmptyMask() {
+        var malformed = new HashMap<>(card);
+        malformed.put("cardType", "NULLIFY");
+        reject("plans", List.of(Map.of("playerId", player, "card", malformed)));
+        malformed.put("nullifyTargets", java.util.Collections.singletonList(null));
+        reject("plans", List.of(Map.of("playerId", player, "card", malformed)));
+        malformed.put("nullifyTargets", List.of(Map.of("playerId", player, "slot", "OTHER")));
+        reject("plans", List.of(Map.of("playerId", player, "card", malformed)));
+        malformed.put("cardType", "PUSH");
+        malformed.put("nullifyTargets", List.of(Map.of("playerId", player, "slot", "SPECIAL")));
+        reject("plans", List.of(Map.of("playerId", player, "card", malformed)));
+    }
+
+    @Test
+    void rejectsDuplicateEntriesEvenWhenTheDistinctMaskMatches() {
+        var request = targetedDeclaration();
+        var target = Map.of("playerId", player, "slot", "SPECIAL");
+        request.put("cancelledSlots", List.of(target, target));
+        reject(request);
+    }
+
+    @Test
     void mutualNullifyStillCancelsBothCards() {
         var other = UUID.randomUUID();
         var request = request();
