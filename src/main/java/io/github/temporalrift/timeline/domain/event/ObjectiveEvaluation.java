@@ -8,6 +8,11 @@ public record ObjectiveEvaluation(UUID playerId, UUID eventId, UUID targetOutcom
         CANCELLED,
         TARGET_REMOVED,
         NOT_CLEAN,
+        NOT_SOLE_LEADER,
+        NO_CONTRIBUTION,
+        INSUFFICIENT_GAIN,
+        INFEASIBLE,
+        BLOCKED,
         NOT_LEADING,
         RESTART_INELIGIBLE
     }

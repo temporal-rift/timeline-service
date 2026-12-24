@@ -24,6 +24,7 @@ import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalS
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Link;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
+import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
@@ -177,6 +178,11 @@ class JpaFutureEventEraIndexAdapterIT {
         var state = WeaverConnections.open(Lineage.EMPTY, reference, cards)
                 .thread(UUID.randomUUID(), new Target(event, outcome), ThreadStatus.LIVE);
         eraIndex.saveConnections(game, 1, state);
+        var campaign = new EraContributions.Campaign(UUID.randomUUID(), event, outcome, 70, false);
+        var contributions = new EraContributions(List.of(campaign), List.of(), List.of());
+        eraIndex.saveContributions(game, 1, contributions);
+        assertThat(eraIndex.contributions(game, 1)).contains(contributions);
+        assertThat(eraIndex.contributions(game, 2)).isEmpty();
         assertStoredTapestry(game, 1, TapestryState.AVAILABLE);
         assertThat(eraIndex.connections(game, 1)).contains(state);
         assertThat(eraIndex.connections(game, 2)).isEmpty();
@@ -203,6 +209,8 @@ class JpaFutureEventEraIndexAdapterIT {
         assertThat(eraIndex.reservation(game, 1)).isEmpty();
         var writing = new Writing(player, UUID.randomUUID(), UUID.randomUUID(), null);
         assertThatThrownBy(() -> eraIndex.saveWriting(game, 1, writing)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> eraIndex.saveContributions(game, 1, EraContributions.EMPTY))
+                .isInstanceOf(IllegalStateException.class);
         assertThat(eraIndex.writing(game, 1)).isEmpty();
     }
 

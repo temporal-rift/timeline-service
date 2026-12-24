@@ -28,6 +28,9 @@ class ObjectiveEraEntity {
     @Column(name = "connections")
     private String connections;
 
+    @Column(name = "contributions")
+    private String contributions;
+
     @Column(name = "writing")
     private String writing;
 

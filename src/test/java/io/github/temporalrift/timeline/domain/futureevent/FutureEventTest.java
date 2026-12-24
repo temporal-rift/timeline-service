@@ -1609,6 +1609,7 @@ class FutureEventTest {
 
         assertThat(simultaneous.outcomes()).isEqualTo(sequential.outcomes());
         assertThat(result.movedAlone()).containsExactly(true);
+        assertThat(result.directGains()).containsExactly(30);
     }
 
     @Test
@@ -1621,7 +1622,8 @@ class FutureEventTest {
 
         for (var order : List.of(List.of(push, suppress), List.of(suppress, push))) {
             var event = drafted(UUID.randomUUID(), a, b, c);
-            event.applySimultaneousShifts(order, 0, 90);
+            var result = event.applySimultaneousShifts(order, 0, 90);
+            assertThat(result.directGains()).containsExactlyInAnyOrder(20, 0);
 
             assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(50, 30, 20);
         }
@@ -1637,11 +1639,25 @@ class FutureEventTest {
 
         for (var order : List.of(List.of(push, suppress), List.of(suppress, push))) {
             var event = drafted(UUID.randomUUID(), a, b, c);
-            event.applySimultaneousShifts(order, 0, 90);
+            var result = event.applySimultaneousShifts(order, 0, 90);
+            assertThat(result.directGains()).containsExactlyInAnyOrder(10, 0);
 
             // PUSH alone can only add 10 below the 90 ceiling; SUPPRESS alone removes 20.
             assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(70, 18, 12);
         }
+    }
+
+    @Test
+    void directGainUsesOnlyTheSwingDestinationAndAvailableSourceWeight() {
+        var a = new Outcome(UUID.randomUUID(), "a", 50);
+        var b = new Outcome(UUID.randomUUID(), "b", 30);
+        var c = new Outcome(UUID.randomUUID(), "c", 20);
+        var event = drafted(UUID.randomUUID(), a, b, c);
+        var swing = new SimultaneousShift(new ProbabilityShift.Swing(c.outcomeId(), a.outcomeId()), 30);
+
+        var result = event.applySimultaneousShifts(List.of(swing), 5, 90);
+
+        assertThat(result.directGains()).containsExactly(15);
     }
 
     @Test
@@ -1709,6 +1725,7 @@ class FutureEventTest {
         assertThat(event.collidedPairs()).containsExactly(new CollidedPair(a.outcomeId(), b.outcomeId()));
         assertThat(result.events()).hasSize(2).last().isInstanceOf(OutcomesCollided.class);
         assertThat(result.movedAlone()).containsExactly(true, true);
+        assertThat(result.directGains()).containsExactly(0, 0);
     }
 
     @Test
@@ -1729,6 +1746,7 @@ class FutureEventTest {
 
         assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(60, 30, 10);
         assertThat(result.movedAlone()).containsExactly(true, false, true);
+        assertThat(result.directGains()).containsExactly(20, 0, 0);
     }
 
     @Test

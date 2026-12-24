@@ -65,6 +65,7 @@ import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublish
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Theme;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
+import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.futureevent.FixedDraw;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEventNotFoundException;
@@ -237,6 +238,12 @@ class ReplayRoundActionsCommandHandlerTest {
                 .saveConnections(eq(GAME_ID), eq(ERA_NUMBER), argThat(c -> new Target(id, y).equals(c.pending())));
         then(weaverChainSaga).shouldHaveNoInteractions();
         assertThat(probabilityOf(event, y)).isEqualTo(60);
+        then(eraIndex)
+                .should()
+                .saveContributions(
+                        eq(GAME_ID),
+                        eq(ERA_NUMBER),
+                        argThat(history -> history.removals().getFirst().qualified()));
         then(publisher)
                 .should()
                 .publish(argThat(envelope -> envelope.payload() instanceof AnnihilationResolved fact
@@ -612,6 +619,7 @@ class ReplayRoundActionsCommandHandlerTest {
         if (ally) {
             given(rules.rallyMultiplier()).willReturn(1.5);
         }
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
         handler.receive(
                 key,
                 new FrozenRound(
@@ -620,6 +628,13 @@ class ReplayRoundActionsCommandHandlerTest {
                                 rally(ally ? UUID.randomUUID() : actor, eventId, targetOutcome)),
                         Set.of()));
         assertThat(probabilityOf(event, targetOutcome)).isEqualTo(ally ? 43 : 40);
+        var trace = ArgumentCaptor.forClass(EraContributions.class);
+        then(eraIndex).should().saveContributions(eq(GAME_ID), eq(ERA_NUMBER), trace.capture());
+        assertThat(trace.getValue().campaigns().getFirst().requiredWeight()).isEqualTo(45);
+        var effect = trace.getValue().phases().getFirst().effects().getFirst();
+        assertThat(effect.player()).isEqualTo(actor);
+        assertThat(effect.origin()).isEqualTo(EraContributions.Origin.THREAD);
+        assertThat(effect.gain()).isEqualTo(ally ? 8 : 5);
     }
 
     private Coordinate objectiveSecondRound(FutureEvent event) {

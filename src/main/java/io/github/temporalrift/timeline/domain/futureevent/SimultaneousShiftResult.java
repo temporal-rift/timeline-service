@@ -3,13 +3,14 @@ package io.github.temporalrift.timeline.domain.futureevent;
 import java.util.List;
 
 /**
- * The domain events to persist, in order, plus whether each input shift moved any weight when evaluated alone —
- * aligned by index with the shifts passed to {@link FutureEvent#applySimultaneousShifts}.
+ * Events in persistence order and measurements aligned with the input shifts. Direct gains measure only
+ * positive Push or Swing destination movement against the phase opening, before combining effects.
  */
-public record SimultaneousShiftResult(List<Object> events, List<Boolean> movedAlone) {
+public record SimultaneousShiftResult(List<Object> events, List<Boolean> movedAlone, List<Integer> directGains) {
 
     public SimultaneousShiftResult {
         events = List.copyOf(events);
         movedAlone = List.copyOf(movedAlone);
+        directGains = List.copyOf(directGains);
     }
 }

@@ -31,6 +31,7 @@ import io.github.temporalrift.timeline.domain.execution.EntropyCoordinate;
 import io.github.temporalrift.timeline.domain.execution.EntropyPurpose;
 import io.github.temporalrift.timeline.domain.execution.IdentityKind;
 import io.github.temporalrift.timeline.domain.futureevent.DetectedParadox;
+import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
 import io.github.temporalrift.timeline.domain.futureevent.ParadoxDetector;
 import io.github.temporalrift.timeline.domain.futureevent.ParadoxType;
@@ -257,16 +258,14 @@ class ParadoxResolutionSagaImpl {
      * card type, or a still-pending non-submitter — simply absent from {@code submissions}) is skipped.
      */
     private void applySubmissions(ParadoxResolutionPhase phase) {
-        var shiftsByEvent = new LinkedHashMap<UUID, List<SimultaneousShift>>();
-        for (var submission : phase.submissions()) {
-            var shift = toProbabilityShift(submission);
-            if (shift != null) {
-                shiftsByEvent
+        var submissions = new LinkedHashMap<UUID, List<Submission>>();
+        phase.submissions().stream()
+                .filter(submission -> toProbabilityShift(submission) != null)
+                .sorted(Comparator.comparing(Submission::playerId))
+                .forEach(submission -> submissions
                         .computeIfAbsent(submission.targetEventId(), _ -> new ArrayList<>())
-                        .add(new SimultaneousShift(shift, magnitudeFor(submission)));
-            }
-        }
-        shiftsByEvent.forEach((id, shifts) -> applyShifts(phase, id, shifts));
+                        .add(submission));
+        submissions.forEach((id, inputs) -> applyShifts(phase, id, inputs));
     }
 
     /**
@@ -293,13 +292,33 @@ class ParadoxResolutionSagaImpl {
         return resolvers;
     }
 
-    private void applyShifts(ParadoxResolutionPhase phase, UUID eventId, List<SimultaneousShift> shifts) {
+    private void applyShifts(ParadoxResolutionPhase phase, UUID eventId, List<Submission> inputs) {
+        var shifts = inputs.stream()
+                .map(input -> new SimultaneousShift(toProbabilityShift(input), magnitudeFor(input)))
+                .toList();
         var futureEvent = futureEvents.findById(eventId);
         var before = futureEvent.outcomes();
         var result = futureEvent.applySimultaneousShifts(
                 shifts, probabilityRules.probabilityFloor(), probabilityRules.probabilityCeiling());
         result.events().forEach(event -> futureEvents.append(eventId, event));
         if (eraIndex.objectiveEras(phase.gameId()) > 0) {
+            var effects = new ArrayList<EraContributions.Effect>();
+            for (int i = 0; i < inputs.size(); i++) {
+                var input = inputs.get(i);
+                effects.add(EraContributions.Effect.of(
+                        input.playerId(),
+                        input.playerId(),
+                        EraContributions.Origin.ORDINARY,
+                        null,
+                        input.targetOutcomeId(),
+                        shifts.get(i),
+                        result.directGains().get(i)));
+            }
+            var trace = new EraContributions.Phase(eventId, 3, true, before, effects);
+            var history =
+                    eraIndex.contributions(phase.gameId(), phase.eraNumber()).orElse(EraContributions.EMPTY);
+            eraIndex.saveContributions(
+                    phase.gameId(), phase.eraNumber(), history.append(List.of(), List.of(), List.of(trace)));
             new FulfillmentGuard(eraIndex, futureEvents, probabilityRules)
                     .afterShifts(phase.gameId(), phase.eraNumber(), futureEvent, before);
         }
