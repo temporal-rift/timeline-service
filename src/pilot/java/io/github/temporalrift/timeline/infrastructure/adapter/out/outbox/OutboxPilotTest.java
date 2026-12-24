@@ -32,9 +32,12 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
@@ -51,6 +54,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.kafka.KafkaContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 
 import io.github.temporalrift.timeline.TestcontainersConfiguration;
@@ -62,7 +66,7 @@ import io.github.temporalrift.timeline.domain.port.out.SourceWatermarks;
 
 @ActiveProfiles("test")
 @SpringBootTest(
-        classes = OutboxPilotTest.Pilot.class,
+        classes = {OutboxPilotTest.Pilot.class, TestcontainersConfiguration.class},
         webEnvironment = SpringBootTest.WebEnvironment.NONE,
         properties = {
             "spring.cloud.config.enabled=false",
@@ -70,6 +74,7 @@ import io.github.temporalrift.timeline.domain.port.out.SourceWatermarks;
             "management.tracing.export.zipkin.enabled=false",
             "spring.modulith.events.externalization.mode=outbox",
             "namastack.outbox.multicaster.enabled=false",
+            "namastack.outbox.processing.stop-on-first-failure=true",
             "namastack.outbox.polling.fixed.interval=1h",
             "namastack.outbox.instance.rebalance-interval=1h",
             "namastack.outbox.retry.max-retries=1",
@@ -85,7 +90,7 @@ class OutboxPilotTest {
                 "org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration",
                 "org.springframework.boot.liquibase.autoconfigure.LiquibaseAutoConfiguration"
             })
-    @Import({TestcontainersConfiguration.class, ExecutionCheckpointAssembler.class})
+    @Import(ExecutionCheckpointAssembler.class)
     static class Pilot {
         @Bean
         EventExternalizationConfiguration routing() {
@@ -183,6 +188,9 @@ class OutboxPilotTest {
 
     @Autowired
     ExecutionCheckpointAssembler checkpoints;
+
+    @Autowired
+    PostgreSQLContainer postgres;
 
     @Autowired
     KafkaContainer kafka;
@@ -302,7 +310,7 @@ class OutboxPilotTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void staleSendSurvivesTakeover(boolean direct) {
+    void lateDuplicateAfterTakeoverPreservesFirstOccurrences(boolean direct) {
         tx.executeWithoutResult(status -> publish(direct, first));
         var paused = new AtomicBoolean();
         doAnswer(invocation -> {
@@ -320,9 +328,9 @@ class OutboxPilotTest {
                 .send(any(Message.class));
         scheduler.process();
         assertThat(paused).isTrue();
-        assertThat(log().read(game))
-                .extracting(PilotLog.Entry::eventId)
-                .containsExactly(first.eventId(), second.eventId(), first.eventId());
+        var raw = log().read(game).stream().map(PilotLog.Entry::eventId).toList();
+        assertThat(raw).containsExactly(first.eventId(), second.eventId(), first.eventId());
+        assertThat(raw.stream().distinct().toList()).containsExactly(first.eventId(), second.eventId());
     }
 
     private void transferPartition() {
@@ -331,6 +339,56 @@ class OutboxPilotTest {
                 where partition_number = (select min(partition_no) from outbox_record)
                 and instance_id is not null
                 """)).isOne();
+    }
+
+    // Independent Spring instances and pools share only the database and broker.
+    // The second writer has no polling trigger, so the first instance drives every poll.
+    private ConfigurableApplicationContext secondWriter() {
+        var settings = OutboxPilotTest.class.getAnnotation(SpringBootTest.class).properties();
+        return new SpringApplicationBuilder(Pilot.class)
+                .web(WebApplicationType.NONE)
+                .profiles("test")
+                .properties(settings)
+                .initializers(context -> context.getBeanFactory().registerSingleton("kafkaContainer", kafka))
+                .run(
+                        "--spring.datasource.url=" + postgres.getJdbcUrl(),
+                        "--spring.datasource.username=" + postgres.getUsername(),
+                        "--spring.datasource.password=" + postgres.getPassword(),
+                        "--spring.autoconfigure.exclude=io.namastack.outbox.config.OutboxCoreSchedulingAutoConfiguration");
+    }
+
+    @Test
+    void pollingBetweenTwoWriterCommitsSeesOnlyTheCommittedSuccessor() {
+        try (var peer = secondWriter()) {
+            var peerTx = peer.getBean(TransactionTemplate.class);
+            var peerJdbc = peer.getBean(JdbcTemplate.class);
+            assertThat(peerJdbc.getDataSource()).isNotSameAs(jdbc.getDataSource());
+            tx.executeWithoutResult(outer -> {
+                publish(false, first);
+                pending(1);
+                CompletableFuture.runAsync(() -> {
+                            peerTx.executeWithoutResult(inner -> {
+                                assertThat(peerJdbc.queryForObject(
+                                                "select count(*) from outbox_record where record_key = ?",
+                                                Integer.class,
+                                                game))
+                                        .isZero();
+                                peer.publishEvent(second);
+                            });
+                            scheduler.process();
+                            assertThat(log().read(game))
+                                    .extracting(PilotLog.Entry::eventId)
+                                    .containsExactly(second.eventId());
+                        })
+                        .orTimeout(30, TimeUnit.SECONDS)
+                        .join();
+            });
+            scheduler.process();
+            pending(0);
+            assertThat(log().read(game))
+                    .extracting(PilotLog.Entry::eventId)
+                    .containsExactly(second.eventId(), first.eventId());
+        }
     }
 
     @Test
@@ -383,7 +441,7 @@ class OutboxPilotTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void onlyEqualCreationTimesAllowTheSuccessorToOvertakeARetry(boolean tied) {
+    void retryPreservesEmissionOrderEvenWithEqualCreationTimes(boolean tied) {
         var other = new Fact(UUID.randomUUID().toString(), UUID.randomUUID().toString(), 1);
         tx.executeWithoutResult(status -> {
             publish(false, first);
@@ -394,6 +452,17 @@ class OutboxPilotTest {
                 jdbc.update("update outbox_record set created_at = timestamp '2026-01-01' where record_key = ?", game);
             }
         });
+        var queued = records.findIncompleteRecordsByRecordKey(game);
+        assertThat(queued)
+                .extracting(row -> ((Fact) row.getPayload()).eventId())
+                .containsExactly(first.eventId(), second.eventId());
+        assertThat(queued)
+                .allSatisfy(row ->
+                        assertThat(UUID.fromString(row.getId()).version()).isEqualTo(7));
+        if (tied) {
+            assertThat(queued.getFirst().getCreatedAt())
+                    .isEqualTo(queued.getLast().getCreatedAt());
+        }
         var failed = new AtomicBoolean();
         doAnswer(invocation -> {
                     Message<?> message = invocation.getArgument(0);
@@ -413,6 +482,8 @@ class OutboxPilotTest {
                 .containsExactly(other.eventId());
         assertThat(log().read(game)).isEmpty();
 
+        scheduler.process();
+        assertThat(log().read(game)).isEmpty();
         makeDue();
         // A heap rewrite may put the untouched successor before the retried head.
         jdbc.execute("create index pilot_layout on outbox_record(failure_count)");
@@ -422,7 +493,7 @@ class OutboxPilotTest {
         pending(0);
         assertThat(log().read(game))
                 .extracting(PilotLog.Entry::eventId)
-                .containsExactly(tied ? second.eventId() : first.eventId(), tied ? first.eventId() : second.eventId());
+                .containsExactly(first.eventId(), second.eventId());
     }
 
     @ParameterizedTest
