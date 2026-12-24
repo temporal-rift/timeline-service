@@ -10,6 +10,6 @@
     <sqlFile path="operations/relay-drained.sql" relativeToChangelogFile="false" splitStatements="false"/>
     <!-- Use the PostgreSQL schema from the pinned Namastack JDBC distribution. -->
     <sqlFile path="schema/postgres/outbox-tables.sql" relativeToChangelogFile="false"/>
-    <sql>CREATE INDEX ix_outbox_unfinished ON outbox_record (status) WHERE status &lt;&gt; 'COMPLETED'</sql>
+    <sql>CREATE INDEX ix_outbox_record_unfinished ON outbox_record (status) WHERE status &lt;&gt; 'COMPLETED'</sql>
   </changeSet>
 </databaseChangeLog>

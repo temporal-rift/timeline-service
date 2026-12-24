@@ -184,6 +184,12 @@ class JpaPortContractIT
         jdbcTemplate.execute(guard);
         try {
             jdbcTemplate.execute("CREATE TABLE outbox_events(status text)");
+            // Both index names must coexist in the same schema during a drained upgrade.
+            jdbcTemplate.execute("CREATE INDEX ix_outbox_unfinished ON outbox_events(status)");
+            assertThat(jdbcTemplate.queryForObject("""
+                    SELECT tablename FROM pg_indexes WHERE schemaname = current_schema()
+                    AND indexname = 'ix_outbox_record_unfinished'
+                    """, String.class)).isEqualTo("outbox_record");
             jdbcTemplate.execute("CREATE TABLE outbox_delivery_claim(event_id uuid)");
             jdbcTemplate.update("INSERT INTO outbox_events VALUES ('PENDING')");
             assertThatThrownBy(() -> jdbcTemplate.execute(guard))
