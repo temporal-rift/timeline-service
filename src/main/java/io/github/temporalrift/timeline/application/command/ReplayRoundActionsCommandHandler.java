@@ -398,6 +398,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         if (roundNumber == 2) {
             publishBandedProbability(gameId, eraNumber, events);
         }
+        publisher.roundReplayed(gameId, eraNumber, roundNumber);
     }
 
     private List<BufferedAction> resolveBeforeShifts(

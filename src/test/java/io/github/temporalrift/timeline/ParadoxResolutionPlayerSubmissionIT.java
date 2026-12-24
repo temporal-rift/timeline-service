@@ -187,6 +187,9 @@ class ParadoxResolutionPlayerSubmissionIT {
                 .findFirst()
                 .orElseThrow()
                 .payload();
+        assertThat(barrier)
+                .containsEntry("actionFactEventIds", List.of())
+                .containsEntry("mimicCopyEventIds", List.of());
         var terminalResolutions = (List<?>) barrier.get("terminalResolutions");
         // Exactly one terminal entry for the event, resolving (not cascading) with a winning outcome.
         assertThat(terminalResolutions).hasSize(1);

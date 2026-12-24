@@ -4,6 +4,22 @@ Use a stop-and-start cutover in both directions. Keep creation limited to legacy
 
 Drain publications on the outgoing release. Verify zero unfinished outbox rows, zero active claims where the claim table exists, no in-flight broker sends and no unresolved failed deliveries. Stop every outgoing relay and listener, verify the old consumer members have left and recheck the drain before starting any replacement. Do not overlap relay generations even for legacy games. Kafka must support transactions and permit the relay to use its game-scoped transactional IDs. Only enable two-slot creation after every partition belongs to upgraded consumers. Confirm mode selection before the first close.
 
+## Replay evidence on era closure
+
+Deploy Game with support for timeline-event 7.13.0 first. Finish active eras
+before switching Timeline writers. Keep one writer version active at a time.
+Verify that all three round replays are committed before expecting evidence
+on the first upgraded closure. A game with a pre-upgrade replay claim can
+resume, but its partially observed era retains the legacy closure format.
+
+Both direct and paradox closures carry the original envelope IDs in
+`actionFactEventIds` for Annihilation and Corrupt and `mimicCopyEventIds`
+for Mimic. Negative results count. Cancelled actions that emitted nothing
+have no entry. Empty arrays attest to no results in a fully observed era.
+The IDs are persisted with the game publication state in the replay transaction
+and survive removal of delivered outbox records. Before reverting writers,
+finish active eras, drain pending deliveries and keep the upgraded reader.
+
 ## Single-slot round recovery
 
 Timeline records each close and resolution request for its game and era. It

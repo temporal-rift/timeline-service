@@ -4,14 +4,28 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionTemplate;
 
-/** Scoring relies on each Annihilate's resolution fact reaching the game's partition before the era barrier. */
+import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
+
+/** The era barrier identifies each committed Annihilate result, including after replay recovery. */
 @TimelineServiceIntegrationTest
 class AnnihilationResolvedIT {
 
@@ -27,9 +41,157 @@ class AnnihilationResolvedIT {
     @Autowired
     JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    TransactionTemplate transactions;
+
+    @Autowired
+    ReplayRoundActionsUseCase replay;
+
+    @Autowired
+    RoundHandoffPort handoffs;
+
+    @Autowired
+    ApplicationContext infrastructure;
+
+    @EnableTransactionManagement
+    static class TransactionalReplay {}
+
     @BeforeEach
     void clearCollector() {
         collector.received.clear();
+    }
+
+    @Test
+    void failedDrainRecoversInFreshTransactionsWithoutDuplicateFacts() throws Exception {
+        var game = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var leader = UUID.randomUUID();
+        var last = new Coordinate(game, 1, 3);
+        publisher.threeOutcomeEventDrawn(game, 1, event, leader, 40, UUID.randomUUID(), 35, UUID.randomUUID(), 25);
+        publisher.specialActionPlayed(game, 1, 2, event, "ANNIHILATE", leader);
+        publisher.actionRoundClosed(game, 1, 3);
+        publisher.actionRoundClosed(game, 1, 2);
+        var request = UUID.randomUUID();
+        publisher.resolutionStarted(game, 1, request);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(handoffs.lock(last))
+                        .isEqualTo(Handoff.EMPTY.close().requestResolution()));
+        assertThat(collector.eventTypesFor(game)).doesNotContain(ANNIHILATION_RESOLVED, ERA_RESOLUTION_COMPLETED);
+        int before = publicationCount(game);
+
+        transactions.executeWithoutResult(status -> {
+            replay.replay(game, 1, 1);
+            assertThat(handoffs.lock(last).settled()).isTrue();
+            status.setRollbackOnly();
+        });
+        assertThat(handoffs.lock(last)).isEqualTo(Handoff.EMPTY.close().requestResolution());
+        assertThat(publicationCount(game)).isEqualTo(before);
+        for (int round = 1; round <= 3; round++) {
+            assertThat(jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM processed_events WHERE event_id = ? AND consumer = ?",
+                            Integer.class,
+                            new Coordinate(game, 1, round).replayId(),
+                            Coordinate.REPLAY_CONSUMER))
+                    .isZero();
+        }
+
+        var other = UUID.randomUUID();
+        publisher.threeOutcomeEventDrawn(
+                other, 1, UUID.randomUUID(), UUID.randomUUID(), 50, UUID.randomUUID(), 30, UUID.randomUUID(), 20);
+        for (int round = 1; round <= 3; round++) {
+            publisher.actionRoundClosed(other, 1, round);
+        }
+        publisher.resolutionStarted(other, 1, UUID.randomUUID());
+        await().atMost(Duration.ofSeconds(30))
+                .until(() -> collector.eventTypesFor(other).contains(ERA_RESOLUTION_COMPLETED));
+        assertThat(collector.eventTypesFor(game)).doesNotContain(ERA_RESOLUTION_COMPLETED);
+
+        raceRedeliveries(game, 1);
+        publisher.resolutionStarted(game, 1, request);
+        var duplicate = publisher.actionRoundClosed(game, 1, 3);
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+            assertThat(jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM processed_events WHERE event_id = ?", Integer.class, duplicate))
+                    .isPositive();
+            assertThat(collector.eventTypesFor(game)).containsOnlyOnce(ANNIHILATION_RESOLVED, ERA_RESOLUTION_COMPLETED);
+        });
+        var messages = collector.messagesFor(game);
+        var id = messages.stream()
+                .filter(m -> ANNIHILATION_RESOLVED.equals(m.eventType()))
+                .findFirst()
+                .orElseThrow()
+                .eventId();
+        var closure = messages.stream()
+                .filter(m -> ERA_RESOLUTION_COMPLETED.equals(m.eventType()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(closure.payload())
+                .containsEntry("actionFactEventIds", List.of(id))
+                .containsEntry("mimicCopyEventIds", List.of());
+        assertThat(handoffs.lock(last)).isEqualTo(Handoff.PROCESSED.requestResolution());
+    }
+
+    private int publicationCount(UUID game) {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM outbox_events WHERE message_key = ?", Integer.class, game.toString());
+    }
+
+    @Test
+    void restartedHandlerRecognizesLegacyClaimAndRacesFinalCloses() throws Exception {
+        var game = UUID.randomUUID();
+        publisher.threeOutcomeEventDrawn(
+                game, 1, UUID.randomUUID(), UUID.randomUUID(), 50, UUID.randomUUID(), 30, UUID.randomUUID(), 20);
+        var first = new Coordinate(game, 1, 1);
+        jdbcTemplate.update(
+                "INSERT INTO processed_events(event_id,consumer) VALUES (?,?)",
+                first.replayId(),
+                Coordinate.REPLAY_CONSUMER);
+        publisher.actionRoundClosed(game, 1, 2);
+        publisher.resolutionStarted(game, 1, UUID.randomUUID());
+        var last = new Coordinate(game, 1, 3);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(handoffs.lock(last)).isEqualTo(Handoff.EMPTY.requestResolution()));
+        assertThat(handoffs.lock(new Coordinate(game, 1, 2))).isEqualTo(Handoff.PROCESSED);
+        assertThat(collector.eventTypesFor(game)).doesNotContain(ERA_RESOLUTION_COMPLETED);
+        raceRedeliveries(game, 3);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(
+                        () -> assertThat(collector.eventTypesFor(game)).containsOnlyOnce(ERA_RESOLUTION_COMPLETED));
+        assertThat(handoffs.lock(last)).isEqualTo(Handoff.PROCESSED.requestResolution());
+        assertThat(jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM outbox_events WHERE message_key = ? AND headers->>'eventType' = ?",
+                        Integer.class,
+                        game.toString(),
+                        ERA_RESOLUTION_COMPLETED))
+                .isOne();
+    }
+
+    private void raceRedeliveries(UUID game, int missingRound) throws Exception {
+        var start = new CountDownLatch(1);
+        try (var restarted = new AnnotationConfigApplicationContext();
+                var pool = Executors.newFixedThreadPool(4)) {
+            restarted.setParent(infrastructure);
+            restarted.register(TransactionalReplay.class, AopUtils.getTargetClass(replay));
+            restarted.refresh();
+            var fresh = restarted.getBean(ReplayRoundActionsUseCase.class);
+            assertThat(fresh).isNotSameAs(replay);
+            var runs = List.<Runnable>of(
+                    () -> fresh.replay(game, 1, missingRound),
+                    () -> fresh.replay(game, 1, 3),
+                    () -> fresh.replay(game, 1, 3),
+                    () -> fresh.requestResolution(game, 1));
+            var attempts = runs.stream()
+                    .map(run -> pool.submit(() -> {
+                        start.await();
+                        run.run();
+                        return true;
+                    }))
+                    .toList();
+            start.countDown();
+            for (var attempt : attempts) {
+                assertThat(attempt.get(30, TimeUnit.SECONDS)).isTrue();
+            }
+        }
     }
 
     @Test

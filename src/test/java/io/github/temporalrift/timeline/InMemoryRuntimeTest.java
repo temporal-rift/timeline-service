@@ -141,9 +141,10 @@ class InMemoryRuntimeTest {
         delivery.accept(GameEventRecords.twoOutcomeEventDrawn(
                 gameId, UUID.randomUUID(), 1, UUID.randomUUID(), UUID.randomUUID(), 70, UUID.randomUUID(), 30));
         delivery.accept(GameEventRecords.resolutionStarted(gameId, resolutionEventId(gameId), 1));
-        delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 1));
-        delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 2));
         delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 3));
+        delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 2));
+        assertThat(eventTypes(gameId)).doesNotContain("OutcomeApplied", "EraResolutionCompleted");
+        delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 1));
     }
 
     @Test

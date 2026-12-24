@@ -2696,6 +2696,7 @@ class ReplayRoundActionsCommandHandlerTest {
                     .publish(argThat(event ->
                             event.payload().equals(new AdjustedBandsPublished(GAME_ID, ERA_NUMBER, List.of()))));
         }
+        then(publisher).should().roundReplayed(GAME_ID, ERA_NUMBER, laterRound);
         then(publisher).shouldHaveNoMoreInteractions();
     }
 
@@ -2805,6 +2806,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 .publish(argThat(event -> event.payload() instanceof MimicCopyResolved result
                         && result.copied()
                         && !result.tookEffect()));
+        then(publisher).should().roundReplayed(GAME_ID, ERA_NUMBER, 3);
         then(publisher).shouldHaveNoMoreInteractions();
         then(rules).shouldHaveNoInteractions();
     }
@@ -2836,7 +2838,8 @@ class ReplayRoundActionsCommandHandlerTest {
         assertEffectApplied("PUSH", active, a);
         then(futureEvents).should(times(1)).findById(stalledId);
         then(futureEvents).should(never()).append(eq(stalledId), any());
-        then(publisher).shouldHaveNoInteractions();
+        then(publisher).should().roundReplayed(GAME_ID, ERA_NUMBER, 3);
+        then(publisher).shouldHaveNoMoreInteractions();
         then(cascadeCarryForward).shouldHaveNoInteractions();
         then(weaverChainSaga).shouldHaveNoInteractions();
     }

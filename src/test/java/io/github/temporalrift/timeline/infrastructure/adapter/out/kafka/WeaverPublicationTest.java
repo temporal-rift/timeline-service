@@ -29,8 +29,10 @@ import io.github.temporalrift.timeline.domain.event.ChainLinkAddedEvent;
 import io.github.temporalrift.timeline.domain.event.ChainLinkInvalidatedEvent;
 import io.github.temporalrift.timeline.domain.event.ChainLinkThreadedEvent;
 import io.github.temporalrift.timeline.domain.event.ChainReAnchoredEvent;
+import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.InvalidationCause;
+import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
@@ -89,6 +91,27 @@ class WeaverPublicationTest {
                 2,
                 List.of(new TerminalResolution(event, 0, TerminalResolution.TerminalState.OUTCOME_APPLIED, outcome))));
         return (EraResolutionCompletedPayload) sent.getLast();
+    }
+
+    @Test
+    void incompleteHistoryCannotAttestToEmptyEvidence() {
+        publisher.roundReplayed(game, 2, 3);
+        var barrier = close();
+        assertThat(barrier.actionFactEventIds()).isNull();
+        assertThat(barrier.mimicCopyEventIds()).isNull();
+    }
+
+    @Test
+    void negativeResultsRetainSeparateIdentitiesAcrossClosure() {
+        publisher.roundReplayed(game, 2, 1);
+        var action = send(new CorruptInversionConfirmed(game, 2, 2, actor, event, outcome, false));
+        var copy = send(new MimicCopyResolved(game, 2, 2, actor, event, outcome, false, false));
+        publisher.roundReplayed(game, 2, 2);
+        publisher.roundReplayed(game, 2, 3);
+        var barrier = close();
+        assertThat(barrier.actionFactEventIds()).containsExactly(action);
+        assertThat(barrier.mimicCopyEventIds()).containsExactly(copy);
+        assertThat(close()).isEqualTo(barrier);
     }
 
     @Test
