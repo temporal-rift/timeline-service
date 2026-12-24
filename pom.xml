@@ -55,7 +55,7 @@
         <sonar.coverage.exclusions>**/generated-sources/**/*</sonar.coverage.exclusions>
 
         <timeline-event.version>8.0.0</timeline-event.version>
-        <session-event.version>8.1.0</session-event.version>
+        <session-event.version>9.0.0</session-event.version>
         <round-resolution-event.version>1.1.0</round-resolution-event.version>
         <action-event.version>10.1.0</action-event.version>
         <chains-api.version>2.0.0</chains-api.version>

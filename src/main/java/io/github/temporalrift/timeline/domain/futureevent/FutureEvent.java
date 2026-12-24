@@ -841,6 +841,22 @@ public final class FutureEvent {
         return new int[] {clampedFirst, sum - clampedFirst};
     }
 
+    /** A private probability board has no draw result, entropy or publication history. */
+    public record Board(UUID event, List<Outcome> outcomes, List<CollidedPair> collisions, WrittenOutcome writing) {
+        public Board {
+            outcomes = List.copyOf(outcomes);
+            collisions = List.copyOf(collisions);
+        }
+
+        public FutureEvent restore() {
+            return new FutureEvent(event, outcomes, null, false, collisions, writing, List.of());
+        }
+    }
+
+    public Board board() {
+        return new Board(id, outcomes, collidedPairs, writtenOutcome);
+    }
+
     public UUID id() {
         return id;
     }

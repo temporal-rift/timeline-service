@@ -44,6 +44,12 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.O
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
@@ -163,7 +169,12 @@ class JpaFutureEventEraIndexAdapterIT {
                 List.of(
                         new TerminalResolution(event, 0, TerminalState.OUTCOME_APPLIED, other),
                         new TerminalResolution(erasedEvent, 1, TerminalState.STALLED, null)));
-        var completed = settlement.complete(terminal, events);
+        var handoffs = mock(RoundHandoffPort.class);
+        given(handoffs.lock(new Coordinate(game, 1, 1))).willReturn(settled("RALLY", activist, event, target));
+        given(handoffs.lock(new Coordinate(game, 1, 2))).willReturn(settled("ANNIHILATE", eraser, erasedEvent, erased));
+        given(handoffs.lock(new Coordinate(game, 1, 3)))
+                .willReturn(new Handoff(true, new FrozenRound(List.of(), java.util.Set.of()), true, true));
+        var completed = settlement.complete(terminal, events, handoffs);
         assertThat(completed.objectiveEvaluations())
                 .containsExactlyInAnyOrder(
                         new ObjectiveEvaluation(activist, event, target, true, Reason.QUALIFIED),
@@ -171,6 +182,24 @@ class JpaFutureEventEraIndexAdapterIT {
         assertThatThrownBy(() -> eraIndex.complete(terminal)).isInstanceOf(IllegalStateException.class);
         assertThat(eraIndex.settlement(game, 1)).contains(completed);
         assertThat(eraIndex.contributions(game, 1).orElseThrow().phases()).containsExactly(phase);
+    }
+
+    private static Handoff settled(String kind, UUID player, UUID event, UUID outcome) {
+        var action = new BufferedAction(
+                ActionKind.SPECIAL_ACTION_PLAYED,
+                null,
+                kind,
+                player,
+                null,
+                event,
+                null,
+                null,
+                outcome,
+                null,
+                null,
+                null,
+                UUID.randomUUID());
+        return new Handoff(true, new FrozenRound(List.of(action), java.util.Set.of()), true, false);
     }
 
     @Test

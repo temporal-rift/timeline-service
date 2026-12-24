@@ -97,15 +97,17 @@ class EventsDrawnGameEventHandler {
                     if (!game.gameId().equals(envelope.gameId())) {
                         throw new IllegalArgumentException("Game identity mismatch");
                     }
-                    if (game.objectiveMarkRules() != null) {
-                        eraIndex.pinObjectiveRules(
-                                game.gameId(),
-                                new ObjectiveRules(
-                                        game.objectiveMarkRules().maxEras(),
-                                        game.players().stream()
-                                                .map(GameStartedPlayer::playerId)
-                                                .toList()));
+                    var marks = game.objectiveMarkRules();
+                    if (marks == null || marks.maxEras() != 5 || marks.maxMarksPerEra() != 1) {
+                        throw new IllegalArgumentException("Invalid objective mark rules");
                     }
+                    eraIndex.pinObjectiveRules(
+                            game.gameId(),
+                            new ObjectiveRules(
+                                    marks.maxEras(),
+                                    game.players().stream()
+                                            .map(GameStartedPlayer::playerId)
+                                            .toList()));
                 });
     }
 

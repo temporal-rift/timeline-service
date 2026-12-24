@@ -45,6 +45,7 @@ import io.github.temporalrift.timeline.domain.port.out.ParadoxContestRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
@@ -75,6 +76,7 @@ class ParadoxResolutionSagaImpl {
     private final ParadoxResolutionPhaseStateManager stateManager;
     private final FutureEventRepository futureEvents;
     private final FutureEventEraIndexPort eraIndex;
+    private final RoundHandoffPort handoffs;
     private final EraPlayersPort eraPlayers;
     private final TimelineEventPublisher publisher;
     private final ParadoxResolutionRulesPort rules;
@@ -95,6 +97,7 @@ class ParadoxResolutionSagaImpl {
             ParadoxResolutionPhaseStateManager stateManager,
             FutureEventRepository futureEvents,
             FutureEventEraIndexPort eraIndex,
+            RoundHandoffPort handoffs,
             EraPlayersPort eraPlayers,
             TimelineEventPublisher publisher,
             ParadoxResolutionRulesPort rules,
@@ -110,6 +113,7 @@ class ParadoxResolutionSagaImpl {
         this.stateManager = stateManager;
         this.futureEvents = futureEvents;
         this.eraIndex = eraIndex;
+        this.handoffs = handoffs;
         this.eraPlayers = eraPlayers;
         this.publisher = publisher;
         this.rules = rules;
@@ -241,7 +245,7 @@ class ParadoxResolutionSagaImpl {
         settleCascades.settle(phase.gameId(), phase.eraNumber(), allTerminalResolutions);
         var result = new EraResolutionCompleted(phase.gameId(), phase.eraNumber(), allTerminalResolutions);
         if (eraIndex.objectiveEras(phase.gameId()) > 0) {
-            result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents);
+            result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents, handoffs);
         }
         publisher.publish(TimelineEventEnvelope.create(
                 phase.gameId(),
@@ -266,6 +270,38 @@ class ParadoxResolutionSagaImpl {
                         .computeIfAbsent(submission.targetEventId(), _ -> new ArrayList<>())
                         .add(submission));
         submissions.forEach((id, inputs) -> applyShifts(phase, id, inputs));
+        if (eraIndex.objectiveEras(phase.gameId()) > 0) {
+            for (var id : distinctAffectedEventIds(phase)) {
+                if (!submissions.containsKey(id)) {
+                    var history = eraIndex.contributions(phase.gameId(), phase.eraNumber())
+                            .orElse(EraContributions.EMPTY);
+                    var compared = compareReaction(phase, id, history, List.of(), List.of());
+                    if (compared != history) {
+                        eraIndex.saveContributions(phase.gameId(), phase.eraNumber(), compared);
+                    }
+                }
+            }
+        }
+    }
+
+    private EraContributions compareReaction(
+            ParadoxResolutionPhase phase,
+            UUID id,
+            EraContributions history,
+            List<EraContributions.Effect> effects,
+            List<SimultaneousShift> shifts) {
+        var replay = history.revision();
+        if (replay == null || !replay.board().event().equals(id)) {
+            return history;
+        }
+        long support = distinctPlayers(phase, id, STABILIZE);
+        boolean stabilized = support > 0 && support >= distinctPlayers(phase, id, DETONATE);
+        return history.withRevision(replay.react(
+                effects,
+                shifts,
+                stabilized,
+                probabilityRules.probabilityFloor(),
+                probabilityRules.probabilityCeiling()));
     }
 
     /**
@@ -318,7 +354,10 @@ class ParadoxResolutionSagaImpl {
             var history =
                     eraIndex.contributions(phase.gameId(), phase.eraNumber()).orElse(EraContributions.EMPTY);
             eraIndex.saveContributions(
-                    phase.gameId(), phase.eraNumber(), history.append(List.of(), List.of(), List.of(trace)));
+                    phase.gameId(),
+                    phase.eraNumber(),
+                    compareReaction(
+                            phase, eventId, history.append(List.of(), List.of(), List.of(trace)), effects, shifts));
             new FulfillmentGuard(eraIndex, futureEvents, probabilityRules)
                     .afterShifts(phase.gameId(), phase.eraNumber(), futureEvent, before);
         }

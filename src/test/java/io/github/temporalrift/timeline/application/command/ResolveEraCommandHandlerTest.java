@@ -45,6 +45,7 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.StubExecutionEntropy;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
@@ -63,6 +64,9 @@ class ResolveEraCommandHandlerTest {
 
     @Mock
     FutureEventEraIndexPort eraIndex;
+
+    @Mock
+    RoundHandoffPort handoffs;
 
     @Mock
     FutureEventRepository futureEvents;
@@ -96,6 +100,7 @@ class ResolveEraCommandHandlerTest {
     void setUp() {
         handler = new ResolveEraCommandHandler(
                 eraIndex,
+                handoffs,
                 futureEvents,
                 settleCascades,
                 publisher,

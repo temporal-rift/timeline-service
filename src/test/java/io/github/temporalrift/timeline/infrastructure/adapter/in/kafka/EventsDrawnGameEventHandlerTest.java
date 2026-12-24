@@ -137,7 +137,7 @@ class EventsDrawnGameEventHandlerTest {
         var second = new GameStartedPlayer(new UUID(0, 1), "Lin");
         var third = new GameStartedPlayer(new UUID(0, 2), "Sol");
         var payload = new GameStartedPayload(
-                game, UUID.randomUUID(), List.of(first, second, third), 3, 21, null, new ObjectiveMarkRules(5, 1));
+                game, UUID.randomUUID(), List.of(first, second, third), 3, 21, new ObjectiveMarkRules(5, 1));
         var event = UUID.randomUUID();
         var message = MessageBuilder.fromMessage(KafkaTestMessages.withHeaders(payload, event, "GameStarted", 1))
                 .setHeader("gameId", game.toString())

@@ -686,6 +686,53 @@ class ReplayRoundActionsCommandHandlerTest {
         then(resolveEra).should().resolve(GAME_ID, ERA_NUMBER);
     }
 
+    @Test
+    void replayKeepsTheOriginalReferenceAndRecomputesLaterAlliedMovementOnce() {
+        var id = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var leader = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var event = drafted(id, outcome(leader, 60), outcome(target, 25), outcome(UUID.randomUUID(), 15));
+        var one = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        var two = new Coordinate(GAME_ID, ERA_NUMBER, 2);
+        var states = rememberHandoffs();
+        states.put(one, Handoff.EMPTY.close());
+        states.put(two, Handoff.EMPTY.close());
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(
+                        GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of())));
+        given(futureEvents.findById(id)).willReturn(event);
+        given(rules.swingShift(CardGrade.I)).willReturn(15);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        var history = new java.util.concurrent.atomic.AtomicReference<>(EraContributions.EMPTY);
+        given(eraIndex.contributions(GAME_ID, ERA_NUMBER)).willAnswer(_ -> Optional.of(history.get()));
+        willAnswer(call -> history.getAndSet(call.getArgument(2)))
+                .given(eraIndex)
+                .saveContributions(eq(GAME_ID), eq(ERA_NUMBER), any());
+        var rewrite = specialActionBy(actor, "REWRITE", id, target);
+        var swing = cardPlayedByGraded(actor, "SWING", CardGrade.I, id, leader, target);
+        var ally = cardPlayedByGraded(UUID.randomUUID(), "PUSH", CardGrade.I, id, null, target);
+        var first = new FrozenRound(List.of(rewrite, swing), Set.of());
+        var second = new FrozenRound(List.of(ally), Set.of());
+
+        handler.receive(two, second);
+        handler.receive(one, first);
+        handler.receive(two, second);
+        handler.receive(one, first);
+
+        assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(38, 50, 12);
+        var comparison = history.get().revision();
+        assertThat(comparison.references()).containsExactly(leader);
+        assertThat(comparison.board().outcomes())
+                .extracting(Outcome::probability)
+                .containsExactly(52, 35, 13);
+        assertThat(comparison.evaluate(event, true).reason()).isEqualTo(Reason.QUALIFIED);
+        assertThat(history.get().phases()).hasSize(2);
+    }
+
     private Map<Coordinate, Handoff> rememberHandoffs() {
         var saved = new HashMap<Coordinate, Handoff>();
         given(handoffs.lock(any())).willAnswer(call -> saved.getOrDefault(call.getArgument(0), Handoff.EMPTY));
