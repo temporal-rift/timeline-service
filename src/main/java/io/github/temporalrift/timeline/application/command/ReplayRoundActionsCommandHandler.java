@@ -1284,26 +1284,6 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     }
 
     /**
-     * Resolves every same-round effect on one event at once and persists the result. A card took effect when its
-     * own effect against the round's starting weights moved them — a seal-blocked or fully clamped shift did not.
-     */
-    private List<Integer> applySimultaneously(
-            FutureEvent futureEvent, List<RoundEffect> effects, Set<UUID> tookEffectEnvelopeIds) {
-        var result = futureEvent.applySimultaneousShifts(
-                effects.stream().map(RoundEffect::shift).toList(),
-                rules.probabilityFloor(),
-                rules.probabilityCeiling());
-        result.events().forEach(event -> futureEvents.append(futureEvent.id(), event));
-        for (int i = 0; i < effects.size(); i++) {
-            var envelopeEventId = effects.get(i).envelopeEventId();
-            if (envelopeEventId != null && result.movedAlone().get(i)) {
-                tookEffectEnvelopeIds.add(envelopeEventId);
-            }
-        }
-        return result.directGains();
-    }
-
-    /**
      * Advances cyclically through the event's declared outcome order. A sealed outcome remains selectable so the
      * aggregate's ordinary blocked-shift handling leaves weights unchanged; annihilated outcomes never receive a
      * redirected shift. Returning the submitted destination means REDIRECT is a no-op if there is no alternative.
@@ -1492,6 +1472,26 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         private final List<EraContributions.Campaign> campaigns = new ArrayList<>();
         private final List<ObjectiveEvaluation> removalEvaluations = new ArrayList<>();
         private final List<EraContributions.Phase> phases = new ArrayList<>();
+
+        /**
+         * Resolves every same-round effect on one event at once and persists the result. A card took effect when its
+         * own effect against the round's starting weights moved them — a seal-blocked or fully clamped shift did not.
+         */
+        private List<Integer> applySimultaneously(
+                FutureEvent futureEvent, List<RoundEffect> effects, Set<UUID> tookEffectEnvelopeIds) {
+            var result = futureEvent.applySimultaneousShifts(
+                    effects.stream().map(RoundEffect::shift).toList(),
+                    rules.probabilityFloor(),
+                    rules.probabilityCeiling());
+            result.events().forEach(event -> futureEvents.append(futureEvent.id(), event));
+            for (int i = 0; i < effects.size(); i++) {
+                var envelopeEventId = effects.get(i).envelopeEventId();
+                if (envelopeEventId != null && result.movedAlone().get(i)) {
+                    tookEffectEnvelopeIds.add(envelopeEventId);
+                }
+            }
+            return result.directGains();
+        }
 
         private void applyPhase(
                 Coordinate round,
