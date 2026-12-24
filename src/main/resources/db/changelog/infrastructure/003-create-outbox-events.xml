@@ -5,63 +5,11 @@
     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
             https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
 
-  <!--
-      Bespoke transactional outbox. timeline-service has no Spring Modulith event-publication registry
-      (single bounded context), so unlike game-service it cannot rely on
-      Modulith's event_publication table; this table plus OutboxEventListener/OutboxRelay is the
-      service-local equivalent of the generic Outbox Pattern.
-  -->
-  <changeSet id="003-create-outbox-events" author="timeline-service">
-    <createTable tableName="outbox_events">
-      <column name="id" type="UUID">
-        <constraints primaryKey="true" nullable="false"/>
-      </column>
-      <!--
-          Relay ordering key. created_at (clock-resolution timestamp) ties when a single command
-          handler invocation publishes several events back-to-back (e.g. ProbabilityStateCalculated
-          then OutcomeApplied) — a tie would let the relay send them out of the required order. A
-          DB-generated monotonic sequence cannot tie.
-      -->
-      <column name="seq" type="BIGINT" autoIncrement="true">
-        <constraints nullable="false"/>
-      </column>
-      <column name="topic" type="VARCHAR(200)">
-        <constraints nullable="false"/>
-      </column>
-      <column name="message_key" type="VARCHAR(100)">
-        <constraints nullable="false"/>
-      </column>
-      <column name="headers" type="JSONB">
-        <constraints nullable="false"/>
-      </column>
-      <column name="payload" type="JSONB">
-        <constraints nullable="false"/>
-      </column>
-      <column name="status" type="VARCHAR(20)" defaultValue="PENDING">
-        <constraints nullable="false"/>
-      </column>
-      <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
-        <constraints nullable="false"/>
-      </column>
-    </createTable>
-
-    <createIndex tableName="outbox_events" indexName="ix_outbox_events_status">
-      <column name="status"/>
-      <column name="seq"/>
-    </createIndex>
+  <changeSet id="create-namastack-outbox" author="timeline-service">
+    <!-- Only guard initial cutover. Normal restarts must recover unfinished records. -->
+    <sqlFile path="operations/relay-drained.sql" relativeToChangelogFile="false" splitStatements="false"/>
+    <!-- Use the PostgreSQL schema from the pinned Namastack JDBC distribution. -->
+    <sqlFile path="schema/postgres/outbox-tables.sql" relativeToChangelogFile="false"/>
+    <sql>CREATE INDEX ix_outbox_record_unfinished ON outbox_record (status) WHERE status &lt;&gt; 'COMPLETED'</sql>
   </changeSet>
-
-  <changeSet id="create-outbox-delivery-claim" author="timeline-service">
-    <createTable tableName="outbox_delivery_claim">
-      <column name="event_id" type="UUID">
-        <constraints primaryKey="true" nullable="false" references="outbox_events(id)"
-                     foreignKeyName="fk_claim_event" deleteCascade="true"/>
-      </column>
-      <column name="token" type="UUID"><constraints nullable="false"/></column>
-      <column name="expires_at" type="TIMESTAMP WITH TIME ZONE"><constraints nullable="false"/></column>
-    </createTable>
-    <sql>CREATE INDEX ix_outbox_ready ON outbox_events (seq) WHERE status &lt;&gt; 'SENT'</sql>
-    <sql>CREATE INDEX ix_outbox_unfinished ON outbox_events (message_key, seq) WHERE status &lt;&gt; 'SENT'</sql>
-  </changeSet>
-
 </databaseChangeLog>

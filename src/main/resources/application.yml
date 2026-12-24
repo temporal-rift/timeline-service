@@ -1,4 +1,8 @@
 spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.modulith.events.config.EventPublicationAutoConfiguration
+  modulith.events.externalization.mode: outbox
   application:
     name: timeline-service
   config:
@@ -52,6 +56,12 @@ spring:
       value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
     template:
       observation-enabled: true
+
+namastack.outbox:
+  multicaster.enabled: false
+  jdbc.schema-initialization.enabled: false
+  processing.stop-on-first-failure: true
+  polling.fixed.interval: 1s
 
 management:
   endpoints:

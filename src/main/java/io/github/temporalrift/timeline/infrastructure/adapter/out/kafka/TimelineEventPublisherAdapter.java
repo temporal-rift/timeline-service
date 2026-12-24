@@ -58,9 +58,7 @@ import io.github.temporalrift.timeline.domain.weaverchain.WeaverPublicationState
 /**
  * Driven adapter that fulfils the {@link TimelineEventPublisher} port.
  *
- * <p>Maps the local payload to its generated wire type and publishes a {@link Message} directly. Unlike
- * game-service, nothing wires Spring Modulith to that call here — {@code OutboxEventListener}
- * (infrastructure.adapter.out.outbox) captures it instead.
+ * Maps the local payload to its generated wire type and publishes a {@link Message} in the mutation transaction.
  */
 @Component
 class TimelineEventPublisherAdapter implements TimelineEventPublisher {
