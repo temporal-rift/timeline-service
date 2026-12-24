@@ -21,7 +21,7 @@ public record TimelinePublication(String gameId, Map<String, Object> headers, St
         headers = Collections.unmodifiableMap(new LinkedHashMap<>(headers));
     }
 
-    Message<?> message(ObjectMapper mapper) {
+    Message<Object> message(ObjectMapper mapper) {
         return MessageBuilder.withPayload(mapper.readValue(payload, Object.class))
                 .copyHeaders(headers)
                 .build();
