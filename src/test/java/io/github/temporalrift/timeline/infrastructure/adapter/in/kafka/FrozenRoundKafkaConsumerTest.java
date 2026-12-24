@@ -28,10 +28,10 @@ import org.springframework.messaging.support.MessageBuilder;
 import tools.jackson.databind.json.JsonMapper;
 
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Reservation;
 
 class FrozenRoundKafkaConsumerTest {
     private static final ValidatorFactory VALIDATORS = Validation.buildDefaultValidatorFactory();

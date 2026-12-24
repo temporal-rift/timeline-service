@@ -5,13 +5,8 @@ import java.util.UUID;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 
-/**
- * A public close replays a legacy buffer. In two-slot games it joins the restricted input
- * at the round coordinate, so either delivery can complete settlement.
- */
+/** Correlates the public close and private plans in either delivery order. */
 public interface ReplayRoundActionsUseCase {
-
-    void selectTwoSlot(UUID gameId);
 
     void retireThrough(UUID gameId, int eraNumber);
 

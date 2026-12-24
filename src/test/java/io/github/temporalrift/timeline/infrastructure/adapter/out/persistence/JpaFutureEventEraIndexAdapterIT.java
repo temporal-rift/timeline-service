@@ -44,9 +44,9 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.O
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ActionKind;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.BufferedAction;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;

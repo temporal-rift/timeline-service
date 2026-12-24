@@ -23,16 +23,6 @@ class JpaRoundHandoffAdapter implements RoundHandoffPort {
     }
 
     @Override
-    public void selectTwoSlot(UUID gameId) {
-        games.selectTwoSlot(gameId);
-    }
-
-    @Override
-    public boolean isTwoSlot(UUID gameId) {
-        return games.existsByGameIdAndTwoSlotTrue(gameId);
-    }
-
-    @Override
     @Transactional
     public void retireThrough(UUID gameId, int eraNumber) {
         games.retireThrough(gameId, eraNumber);
@@ -42,7 +32,7 @@ class JpaRoundHandoffAdapter implements RoundHandoffPort {
     @Override
     @Transactional
     public Handoff lock(Coordinate coordinate) {
-        // A restricted request can precede the public mode selection. Serialize cleanup with both.
+        // Serialize both channels and retirement under the same game lock.
         games.ensureGame(coordinate.gameId());
         int retired =
                 games.findLockedByGameId(coordinate.gameId()).orElseThrow().retiredThrough();

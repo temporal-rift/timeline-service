@@ -33,8 +33,6 @@ import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 @Component
 class RoundResolutionGameEventHandler {
 
-    private static final GameEventIngestion.Spec MODE_SELECTED_SPEC =
-            new GameEventIngestion.Spec("RoundActionModeSelected", "futureevent.action-mode", 1);
     private static final GameEventIngestion.Spec ACTION_ROUND_CLOSED_SPEC =
             new GameEventIngestion.Spec("ActionRoundClosed", "futureevent.action-round-closed", 1);
     private static final GameEventIngestion.Spec RESOLUTION_STARTED_SPEC =
@@ -86,13 +84,21 @@ class RoundResolutionGameEventHandler {
 
     @Transactional(propagation = REQUIRES_NEW)
     public void handle(Message<Object> message) {
-        acceptMode(message);
         ingestion.accept(message, ACTION_ROUND_CLOSED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), ActionRoundClosedPayload.class);
+            if (!payload.gameId().equals(envelope.gameId())
+                    || payload.eraNumber() < 1
+                    || payload.roundNumber() < 1
+                    || payload.roundNumber() > 3) {
+                throw new IllegalArgumentException("Invalid round close coordinates");
+            }
             replayRoundActions.replay(payload.gameId(), payload.eraNumber(), payload.roundNumber());
         });
         ingestion.accept(message, RESOLUTION_STARTED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), ResolutionStartedPayload.class);
+            if (!payload.gameId().equals(envelope.gameId()) || payload.eraNumber() < 1) {
+                throw new IllegalArgumentException("Invalid era resolution coordinates");
+            }
             replayRoundActions.requestResolution(payload.gameId(), payload.eraNumber());
         });
         ingestion.accept(message, PARADOX_RESOLUTION_CARD_PLAYED_SPEC).ifPresent(envelope -> {
@@ -136,19 +142,6 @@ class RoundResolutionGameEventHandler {
         ingestion.accept(message, WEAVER_SAGA_GAME_ENDED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), GameEndedPayload.class);
             weaverChainSaga.endGame(payload.gameId());
-        });
-    }
-
-    private void acceptMode(Message<Object> message) {
-        ingestion.accept(message, MODE_SELECTED_SPEC).ifPresent(envelope -> {
-            var mode = GameEventPayloads.read(
-                    objectMapper, message.getPayload(), GeneratedChannelContract.RoundActionModeSelectedPayload.class);
-            if (!mode.gameId().equals(envelope.gameId())) {
-                throw new IllegalArgumentException("Action mode game mismatch");
-            }
-            if (mode.actionMode() == GeneratedChannelContract.ActionMode.TWO_SLOT) {
-                replayRoundActions.selectTwoSlot(mode.gameId());
-            }
         });
     }
 

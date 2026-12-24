@@ -1,5 +1,6 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.in.kafka;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.BDDMockito.given;
@@ -21,6 +22,7 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.messaging.support.MessageBuilder;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -142,14 +144,27 @@ class RoundResolutionGameEventHandlerTest {
     }
 
     @Test
-    @DisplayName("ActionRoundClosed — triggers the round's replay")
-    void handle_actionRoundClosed_triggersReplay() {
+    void closeCannotSettleAnotherGame() {
+        var id = UUID.randomUUID();
+        given(processedEvents.claim(id, ACTION_ROUND_CLOSED_CONSUMER)).willReturn(true);
+        var close = new ActionRoundClosedPayload(UUID.randomUUID(), 1, 1, "TIMER_EXPIRED", 0);
+        var message = MessageBuilder.fromMessage(
+                        KafkaTestMessages.withHeaders(close, id, ACTION_ROUND_CLOSED_EVENT_TYPE, 1))
+                .setHeader("gameId", UUID.randomUUID().toString())
+                .build();
+        assertThatThrownBy(() -> consumer.handle(message)).isInstanceOf(IllegalArgumentException.class);
+        then(replayRoundActions).shouldHaveNoInteractions();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ALL_SUBMITTED", "TIMER_EXPIRED"})
+    void closeCorrelatesWithThePrivatePlan(String reason) {
         var eventId = UUID.randomUUID();
         var gameId = UUID.randomUUID();
         given(processedEvents.claim(eventId, ACTION_ROUND_CLOSED_CONSUMER)).willReturn(true);
 
         consumer.handle(KafkaTestMessages.withHeaders(
-                new ActionRoundClosedPayload(gameId, ERA_NUMBER, ROUND_NUMBER, "ALL_SUBMITTED", 3),
+                new ActionRoundClosedPayload(gameId, ERA_NUMBER, ROUND_NUMBER, reason, 0),
                 eventId,
                 ACTION_ROUND_CLOSED_EVENT_TYPE,
                 1));

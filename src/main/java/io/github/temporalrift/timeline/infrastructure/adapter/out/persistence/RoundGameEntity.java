@@ -14,9 +14,6 @@ class RoundGameEntity {
     @Column(name = "game_id")
     private UUID gameId;
 
-    @Column(name = "two_slot")
-    private boolean twoSlot;
-
     @Column(name = "retired_through")
     private int retiredThrough;
 }

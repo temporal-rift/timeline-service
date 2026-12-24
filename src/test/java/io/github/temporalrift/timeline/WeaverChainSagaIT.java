@@ -62,6 +62,9 @@ class WeaverChainSagaIT {
     KafkaTemplate<Object, Object> kafkaTemplate;
 
     @Autowired
+    GameEventsTestPublisher rounds;
+
+    @Autowired
     TimelineEventsTestCollector collector;
 
     @Autowired
@@ -190,21 +193,21 @@ class WeaverChainSagaIT {
         var era4Winner = UUID.randomUUID();
 
         draftDeterministicEra(gameId, 2, era2Event, era2Winner);
-        publishThread(gameId, 2, 2, weaver, era2Event, era2Winner, UUID.randomUUID());
+        planThread(gameId, 2, 2, weaver, era2Event, era2Winner);
         publishActionRoundClosed(gameId, 2, 2);
         awaitChainLinkThreaded(gameId, 1);
         resolveEra(gameId, 2, era2Event, era2Winner);
         awaitChainLinkAdded(gameId, 1);
 
         draftDeterministicEra(gameId, 3, era3Event, era3Winner);
-        publishThread(gameId, 3, 2, weaver, era3Event, era3Winner, UUID.randomUUID());
+        planThread(gameId, 3, 2, weaver, era3Event, era3Winner);
         publishActionRoundClosed(gameId, 3, 2);
         awaitChainLinkThreaded(gameId, 2);
         resolveEra(gameId, 3, era3Event, era3Winner);
         awaitChainLinkAdded(gameId, 2);
 
         draftDeterministicEra(gameId, 4, era4Event, era4Winner);
-        publishThread(gameId, 4, 2, weaver, era4Event, era4Winner, UUID.randomUUID());
+        planThread(gameId, 4, 2, weaver, era4Event, era4Winner);
         publishActionRoundClosed(gameId, 4, 2);
         awaitChainLinkThreaded(gameId, 3);
         resolveEra(gameId, 4, era4Event, era4Winner);
@@ -274,7 +277,7 @@ class WeaverChainSagaIT {
             var eventId = UUID.randomUUID();
             var winner = UUID.randomUUID();
             draftDeterministicEra(gameId, era, eventId, winner);
-            publishThread(gameId, era, 2, weaver, eventId, winner, UUID.randomUUID());
+            planThread(gameId, era, 2, weaver, eventId, winner);
             publishActionRoundClosed(gameId, era, 2);
             awaitChainLinkThreaded(gameId, era);
             resolveEra(gameId, era, eventId, winner);
@@ -288,7 +291,7 @@ class WeaverChainSagaIT {
         publishEraStarted(gameId, 3);
         publishEventsDrawn(gameId, 3, event, reAimed, predicted, other);
         awaitFutureEventIndexed(gameId, 3);
-        publishThread(gameId, 3, 1, weaver, event, predicted, UUID.randomUUID());
+        planThread(gameId, 3, 1, weaver, event, predicted);
         publishActionRoundClosed(gameId, 3, 1);
         awaitChainLinkThreaded(gameId, 3);
         // Submitted before the Annihilates, yet judged after them: Reweave escapes the same round's erasure.
@@ -336,7 +339,7 @@ class WeaverChainSagaIT {
         var era2Winner = UUID.randomUUID();
 
         draftDeterministicEra(gameId, 1, era1Event, era1Winner);
-        publishThread(gameId, 1, 2, weaver, era1Event, era1Winner, UUID.randomUUID());
+        planThread(gameId, 1, 2, weaver, era1Event, era1Winner);
         publishActionRoundClosed(gameId, 1, 2);
         awaitChainLinkThreaded(gameId, 1);
         resolveEra(gameId, 1, era1Event, era1Winner);
@@ -359,10 +362,13 @@ class WeaverChainSagaIT {
         var threadEventId = UUID.randomUUID();
 
         draftEra(gameId, 2, era2Event, era2Winner);
-        publishThread(gameId, 2, 1, weaver, era2Event, era2Winner, threadEventId);
-        publishThread(gameId, 2, 1, weaver, era2Event, era2Winner, threadEventId);
-        publishActionRoundClosed(gameId, 2, 1);
+        planThread(gameId, 2, 1, weaver, era2Event, era2Winner);
+        var plan = rounds.freeze(gameId, 2, 1);
+        rounds.publish(gameId, "RoundResolutionRequested", plan, threadEventId);
+        rounds.closeOnly(gameId, 2, 1, UUID.randomUUID());
         awaitChainLinkThreaded(gameId, 1);
+        rounds.publish(gameId, "RoundResolutionRequested", plan, threadEventId);
+        rounds.publish(gameId, "RoundResolutionRequested", plan, UUID.randomUUID());
 
         await().pollDelay(Duration.ofSeconds(5))
                 .atMost(Duration.ofSeconds(10))
@@ -378,7 +384,7 @@ class WeaverChainSagaIT {
         var era2Winner = UUID.randomUUID();
 
         draftEra(gameId, 2, era2Event, era2Winner);
-        publishThread(gameId, 2, 1, weaver, era2Event, era2Winner, UUID.randomUUID());
+        planThread(gameId, 2, 1, weaver, era2Event, era2Winner);
         publishActionRoundClosed(gameId, 2, 1);
         awaitChainLinkThreaded(gameId, 1);
         publishGameEnded(gameId);
@@ -452,44 +458,14 @@ class WeaverChainSagaIT {
                         .isPositive());
     }
 
-    private void publishThread(
-            UUID gameId,
-            int eraNumber,
-            int roundNumber,
-            UUID playerId,
-            UUID targetEventId,
-            UUID targetOutcomeId,
-            UUID eventId) {
-        var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", roundNumber);
-        payload.put("playerId", playerId);
-        payload.put("faction", "WEAVERS");
-        payload.put("specialAction", "THREAD");
-        payload.put("sourceEventId", null);
-        payload.put("sourceOutcomeId", null);
-        payload.put("targetEventId", targetEventId);
-        payload.put("targetOutcomeId", targetOutcomeId);
-        payload.put("targetPlayerId", null);
-        publish(gameId, "SpecialActionPlayed", payload, eventId);
+    private void planThread(
+            UUID gameId, int eraNumber, int roundNumber, UUID playerId, UUID targetEventId, UUID targetOutcomeId) {
+        rounds.special(gameId, eraNumber, roundNumber, playerId, "THREAD", targetEventId, targetOutcomeId);
     }
 
     private void publishReweave(
             UUID gameId, int eraNumber, int roundNumber, UUID playerId, UUID eventId, UUID outcomeId) {
-        var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", roundNumber);
-        payload.put("playerId", playerId);
-        payload.put("faction", "WEAVERS");
-        payload.put("specialAction", "REWEAVE");
-        payload.put("sourceEventId", null);
-        payload.put("sourceOutcomeId", null);
-        payload.put("targetEventId", eventId);
-        payload.put("targetOutcomeId", outcomeId);
-        payload.put("targetPlayerId", null);
-        publish(gameId, "SpecialActionPlayed", payload);
+        rounds.special(gameId, eraNumber, roundNumber, playerId, "REWEAVE", eventId, outcomeId);
     }
 
     private void publishSpecialActionPlayed(
@@ -505,36 +481,11 @@ class WeaverChainSagaIT {
             String specialAction,
             UUID targetEventId,
             UUID targetOutcomeId) {
-        var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", roundNumber);
-        payload.put("playerId", playerId);
-        payload.put("faction", "ERASERS");
-        payload.put("specialAction", specialAction);
-        payload.put("sourceEventId", null);
-        payload.put("sourceOutcomeId", null);
-        payload.put("targetEventId", targetEventId);
-        payload.put("targetOutcomeId", targetOutcomeId);
-        payload.put("targetPlayerId", null);
-        publish(gameId, "SpecialActionPlayed", payload);
+        rounds.special(gameId, eraNumber, roundNumber, playerId, specialAction, targetEventId, targetOutcomeId);
     }
 
     private void publishActionRoundClosed(UUID gameId, int eraNumber, int roundNumber) {
-        publish(
-                gameId,
-                "ActionRoundClosed",
-                Map.of(
-                        "gameId",
-                        gameId,
-                        "eraNumber",
-                        eraNumber,
-                        "roundNumber",
-                        roundNumber,
-                        "closedReason",
-                        "ALL_SUBMITTED",
-                        "totalActions",
-                        1));
+        rounds.actionRoundClosed(gameId, eraNumber, roundNumber);
     }
 
     private void publishGameEnded(UUID gameId) {

@@ -1,31 +1,95 @@
 package io.github.temporalrift.timeline.domain.port.out;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 
 public interface RoundHandoffPort {
-    void selectTwoSlot(UUID gameId);
-
     void retireThrough(UUID gameId, int eraNumber);
-
-    boolean isTwoSlot(UUID gameId);
 
     /** Serializes public and restricted arrivals until the caller's transaction commits. */
     Handoff lock(Coordinate coordinate);
 
     void save(Coordinate coordinate, Handoff state);
 
-    record Coordinate(UUID gameId, int eraNumber, int roundNumber) {
-        public static final String REPLAY_CONSUMER = "futureevent.round-replay";
+    record Coordinate(UUID gameId, int eraNumber, int roundNumber) {}
 
-        /** Stable identity shared with single-slot replay claims from before durable handoffs. */
-        public UUID replayId() {
-            return UUID.nameUUIDFromBytes(
-                    (gameId + "/" + eraNumber + "/" + roundNumber).getBytes(StandardCharsets.UTF_8));
+    enum ActionKind {
+        CARD_PLAYED,
+        SPECIAL_ACTION_PLAYED
+    }
+
+    enum ForesightMode {
+        WRITE,
+        WRITE_AND_PREVIEW,
+        PREVIEW_ONLY,
+        RESERVE;
+
+        public boolean allowedIn(int round, boolean finalEra) {
+            return switch (this) {
+                case WRITE -> round == 1 || round == 2;
+                case WRITE_AND_PREVIEW, PREVIEW_ONLY -> round == 1 && !finalEra;
+                case RESERVE -> round == 2 && !finalEra;
+            };
+        }
+    }
+
+    record Reservation(UUID catalogEventId, int catalogOutcomeIndex) {}
+
+    /** An immutable slot of the restricted plan. The slot identity also keys the cancellation mask. */
+    record BufferedAction(
+            ActionKind kind,
+            String cardType,
+            String specialAction,
+            UUID playerId,
+            UUID cardInstanceId,
+            UUID targetEventId,
+            List<UUID> targetEventIds,
+            UUID sourceOutcomeId,
+            UUID targetOutcomeId,
+            UUID targetPlayerId,
+            List<UUID> targetPlayerIds,
+            CardGrade grade,
+            UUID envelopeEventId,
+            ForesightMode foresightMode,
+            Reservation reservation) {
+        public BufferedAction(
+                ActionKind kind,
+                String cardType,
+                String specialAction,
+                UUID playerId,
+                UUID cardInstanceId,
+                UUID targetEventId,
+                List<UUID> targetEventIds,
+                UUID sourceOutcomeId,
+                UUID targetOutcomeId,
+                UUID targetPlayerId,
+                List<UUID> targetPlayerIds,
+                CardGrade grade,
+                UUID envelopeEventId) {
+            this(
+                    kind,
+                    cardType,
+                    specialAction,
+                    playerId,
+                    cardInstanceId,
+                    targetEventId,
+                    targetEventIds,
+                    sourceOutcomeId,
+                    targetOutcomeId,
+                    targetPlayerId,
+                    targetPlayerIds,
+                    grade,
+                    envelopeEventId,
+                    null,
+                    null);
+        }
+
+        public BufferedAction {
+            targetEventIds = targetEventIds == null ? List.of() : List.copyOf(targetEventIds);
+            targetPlayerIds = targetPlayerIds == null ? List.of() : List.copyOf(targetPlayerIds);
         }
     }
 
@@ -38,7 +102,6 @@ public interface RoundHandoffPort {
 
     record Handoff(boolean closed, FrozenRound input, boolean settled, boolean resolutionRequested) {
         public static final Handoff EMPTY = new Handoff(false, null, false, false);
-        public static final Handoff PROCESSED = new Handoff(true, null, true, false);
         public static final Handoff RETIRED = new Handoff(true, null, true, true);
 
         public Handoff requestResolution() {
@@ -46,7 +109,9 @@ public interface RoundHandoffPort {
         }
 
         public Handoff finish() {
-            // The private replay needs the original plan until the era retires.
+            if (!ready()) {
+                throw new IllegalStateException("Settlement requires the public close and private plan");
+            }
             return new Handoff(true, input, true, resolutionRequested);
         }
 

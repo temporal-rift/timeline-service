@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+            https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+  <changeSet id="create-round-handoff" author="timeline-service">
+    <createTable tableName="round_game_state">
+      <column name="game_id" type="UUID">
+        <constraints primaryKey="true" nullable="false"/>
+      </column>
+      <column name="retired_through" type="INT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+    </createTable>
+    <createTable tableName="objective_game">
+      <column name="game_id" type="UUID"><constraints primaryKey="true" nullable="false"/></column>
+      <column name="rules" type="TEXT"><constraints nullable="false"/></column>
+    </createTable>
+    <createTable tableName="objective_era">
+      <column name="game_id" type="UUID"><constraints nullable="false"/></column>
+      <column name="era_number" type="INT"><constraints nullable="false"/></column>
+      <column name="opening" type="TEXT"><constraints nullable="false"/></column>
+      <column name="writing" type="TEXT"/>
+      <column name="reservation" type="TEXT"/>
+      <column name="connections" type="TEXT"/>
+      <column name="contributions" type="TEXT"/>
+      <column name="settlement" type="TEXT"/>
+    </createTable>
+    <addPrimaryKey tableName="objective_era" columnNames="game_id,era_number"/>
+    <createTable tableName="round_handoff">
+      <column name="game_id" type="UUID"><constraints nullable="false"/></column>
+      <column name="era_number" type="INT"><constraints nullable="false"/></column>
+      <column name="round_number" type="INT"><constraints nullable="false"/></column>
+      <column name="state" type="TEXT"/>
+    </createTable>
+    <addPrimaryKey tableName="round_handoff" columnNames="game_id,era_number,round_number"/>
+  </changeSet>
+
+</databaseChangeLog>
