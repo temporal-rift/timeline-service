@@ -366,25 +366,7 @@ class InMemoryRuntimeIT {
     }
 
     private static Map<String, Object> request(UUID game, int round, List<?> plans, List<?> mask) {
-        var event = GameEventRecords.envelope(
-                game,
-                "RoundResolutionRequested",
-                UUID.randomUUID(),
-                Map.of(
-                        "gameId",
-                        game,
-                        "eraNumber",
-                        1,
-                        "roundNumber",
-                        round,
-                        "actionMode",
-                        "TWO_SLOT",
-                        "plans",
-                        plans,
-                        "cancelledSlots",
-                        mask));
-        event.put("topic", "game.round-resolution");
-        return event;
+        return GameEventRecords.frozenRound(game, 1, round, plans, mask);
     }
 
     private static UUID resolutionEventId(UUID gameId) {
