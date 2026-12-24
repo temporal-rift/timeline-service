@@ -24,9 +24,9 @@ runs:
         archive="apache-maven-$version-bin.tar.gz"
         digest=17b886c0ffb7ec225e514afa8179b3143d855d196cfbb4607ece6272a9b4f51501a389438ab6841b393a4b1391a1b714f07f450daba1951f53f732b400338184
         if [[ ! -f "$archive" ]]; then
-          curl -fsSL --connect-timeout 10 --max-time 60 -o "$archive" \
+          curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 10 --max-time 60 -o "$archive" \
             "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/$version/$archive" ||
-          curl -fsSL --retry 2 --retry-max-time 90 --max-time 60 -o "$archive" \
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --retry-max-time 90 --max-time 60 -o "$archive" \
             "https://archive.apache.org/dist/maven/maven-4/$version/binaries/$archive"
         fi
         echo "$digest  $archive" | sha512sum --check
