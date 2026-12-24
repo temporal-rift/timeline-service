@@ -133,7 +133,6 @@ class TimelineEventWireMapperTest {
         var event = new ParadoxCascaded(
                 gameId,
                 2,
-                firstParadoxId,
                 List.of(firstParadoxId, secondParadoxId),
                 eventId,
                 List.of(new Outcome(outcomeId, "outcome", 50)),
@@ -143,7 +142,6 @@ class TimelineEventWireMapperTest {
 
         assertThat(wire.gameId()).isEqualTo(gameId);
         assertThat(wire.eraNumber()).isEqualTo(2);
-        assertThat(wire.paradoxId()).isEqualTo(firstParadoxId);
         assertThat(wire.paradoxIds()).containsExactly(firstParadoxId, secondParadoxId);
         assertThat(wire.affectedEventId()).isEqualTo(eventId);
         assertThat(wire.carryForwardProbabilityState()).singleElement().satisfies(outcome -> {

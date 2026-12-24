@@ -13,11 +13,11 @@ public record EraResolutionCompleted(
         List<TerminalResolution> terminalResolutions,
         List<ObjectiveEvaluation> objectiveEvaluations) {
     public EraResolutionCompleted(UUID gameId, int eraNumber, List<TerminalResolution> terminalResolutions) {
-        this(gameId, eraNumber, terminalResolutions, null);
+        this(gameId, eraNumber, terminalResolutions, List.of());
     }
 
     public EraResolutionCompleted {
         terminalResolutions = List.copyOf(terminalResolutions);
-        objectiveEvaluations = objectiveEvaluations == null ? null : List.copyOf(objectiveEvaluations);
+        objectiveEvaluations = List.copyOf(objectiveEvaluations);
     }
 }

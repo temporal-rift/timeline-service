@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-/** Per-era publication identities and the rounds observed by the upgraded publisher. */
+/** Per-era publication identities and observed rounds. */
 public record ReplayEvidence(List<UUID> actions, List<UUID> copies, List<Integer> rounds) {
     public static final ReplayEvidence EMPTY = new ReplayEvidence(List.of(), List.of(), List.of());
 

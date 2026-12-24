@@ -288,7 +288,7 @@ class ParadoxResolutionSagaImplTest {
                 .toList();
 
         var cascaded = (ParadoxCascaded) payloads.get(0);
-        assertThat(cascaded.paradoxId()).isEqualTo(paradoxId);
+        assertThat(cascaded.paradoxIds()).containsExactly(paradoxId);
         assertThat(cascaded.paradoxIds()).containsExactly(paradoxId);
         assertThat(cascaded.affectedEventId()).isEqualTo(affectedEventId);
         assertThat(cascaded.carryForwardProbabilityState()).isEqualTo(futureEvent.outcomes());
@@ -342,7 +342,7 @@ class ParadoxResolutionSagaImplTest {
                 .toList();
 
         var cascaded = (ParadoxCascaded) payloads.get(0);
-        assertThat(cascaded.paradoxId()).isEqualTo(paradoxId);
+        assertThat(cascaded.paradoxIds()).containsExactly(paradoxId);
         assertThat(cascaded.paradoxIds()).containsExactly(paradoxId);
         assertThat(cascaded.affectedEventId()).isEqualTo(affectedEventId);
 
@@ -639,7 +639,7 @@ class ParadoxResolutionSagaImplTest {
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
         then(publisher).should(times(2)).publish(captor.capture());
         var cascaded = (ParadoxCascaded) captor.getAllValues().getFirst().payload();
-        assertThat(cascaded.paradoxId()).isEqualTo(paradoxId);
+        assertThat(cascaded.paradoxIds()).containsExactly(paradoxId);
         assertThat(cascaded.detonatedByPlayerIds()).isEmpty();
         assertThat(captor.getAllValues().get(1).payload()).isInstanceOf(EraResolutionCompleted.class);
     }
@@ -985,7 +985,6 @@ class ParadoxResolutionSagaImplTest {
         var cascaded = (ParadoxCascaded) payloads.get(2);
         assertThat(cascaded.paradoxIds())
                 .containsExactly(detected.paradoxes().getFirst().paradoxId());
-        assertThat(cascaded.paradoxId()).isEqualTo(cascaded.paradoxIds().getFirst());
         assertThat(payloads).noneMatch(OutcomeApplied.class::isInstance);
         var barrier = (EraResolutionCompleted) payloads.get(3);
         assertThat(barrier.terminalResolutions())
@@ -1052,7 +1051,7 @@ class ParadoxResolutionSagaImplTest {
                 .containsExactly(deadHeatParadoxId);
         assertThat(payloads)
                 .filteredOn(ParadoxCascaded.class::isInstance)
-                .extracting(p -> ((ParadoxCascaded) p).paradoxId())
+                .flatExtracting(p -> ((ParadoxCascaded) p).paradoxIds())
                 .containsExactly(chainParadoxId);
     }
 
