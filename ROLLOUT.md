@@ -5,6 +5,24 @@ each Timeline envelope in the mutation transaction. Namastack JDBC delivers
 it using the game ID as the strict processing key. Consumers must deduplicate
 by envelope ID because a broker acknowledgement can precede a crash.
 
+## Start a release with a new event contract
+
+Use an isolated fresh schema and empty event topics for a breaking contract
+change. Before switching traffic, stop new games, let active games finish
+on their original release and verify that no era is still open. Then pause
+writers and timers, drain the outbox and check that all affected consumer
+groups have caught up. Keep the original data intact. Stop the switch if
+any of these checks fails.
+
+Start Game, Read and Workbench with the matching Timeline contract before
+enabling publication. Keep the producer, readers, topics and schema together
+as one release when restoring service. Never replay incompatible records into
+the new topics or point an earlier reader at the new stream.
+
+Each era needs receipts for all three rounds. A retry skips settled rounds.
+If a receipt is missing, keep the affected game isolated and recover its
+consistent state from the original release. Never synthesize empty receipts.
+
 ## Drain before simulation cleanup
 
 Pause writers and timers and finish active transactions. Save offsets and
