@@ -15,10 +15,31 @@ import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
  */
 public interface FutureEventEraIndexPort {
 
-    void pinObjectiveRules(UUID gameId, int maxEras);
+    record ObjectiveRules(int maxEras, List<UUID> seats) {
+        public ObjectiveRules {
+            seats = List.copyOf(seats);
+            if (seats.isEmpty() || seats.stream().distinct().count() != seats.size()) {
+                throw new IllegalArgumentException("Expected a nonempty roster of distinct seats");
+            }
+        }
+
+        public int seatOf(UUID player) {
+            int seat = seats.indexOf(player);
+            if (seat < 0) {
+                throw new IllegalStateException("Effect owner outside the original roster");
+            }
+            return seat;
+        }
+    }
+
+    void pinObjectiveRules(UUID gameId, ObjectiveRules rules);
+
+    Optional<ObjectiveRules> objectiveRules(UUID gameId);
 
     /** Zero for games using legacy rules. */
-    int objectiveEras(UUID gameId);
+    default int objectiveEras(UUID gameId) {
+        return objectiveRules(gameId).map(ObjectiveRules::maxEras).orElse(0);
+    }
 
     boolean open(EraOpeningPublished opening);
 

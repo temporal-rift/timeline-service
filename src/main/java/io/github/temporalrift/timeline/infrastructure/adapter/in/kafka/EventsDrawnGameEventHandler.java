@@ -20,6 +20,7 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Ca
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnFutureEvent;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnPayload;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPayload;
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPlayer;
 import io.github.temporalrift.timeline.application.command.ConnectionSettlement;
 import io.github.temporalrift.timeline.application.command.ProphetWriting;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
@@ -35,6 +36,7 @@ import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort.CascadeCarryForward;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.ObjectiveRules;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
@@ -95,10 +97,17 @@ class EventsDrawnGameEventHandler {
                     if (!game.gameId().equals(envelope.gameId())) {
                         throw new IllegalArgumentException("Game identity mismatch");
                     }
-                    if (game.objectiveMarkRules() != null) {
-                        eraIndex.pinObjectiveRules(
-                                game.gameId(), game.objectiveMarkRules().maxEras());
+                    var marks = game.objectiveMarkRules();
+                    if (marks == null || marks.maxEras() != 5 || marks.maxMarksPerEra() != 1) {
+                        throw new IllegalArgumentException("Invalid objective mark rules");
                     }
+                    eraIndex.pinObjectiveRules(
+                            game.gameId(),
+                            new ObjectiveRules(
+                                    marks.maxEras(),
+                                    game.players().stream()
+                                            .map(GameStartedPlayer::playerId)
+                                            .toList()));
                 });
     }
 

@@ -12,7 +12,16 @@ import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation.Reason;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
 
 /** Private evidence for one era. A phase retains the ordered inputs even when opposing shifts cancel. */
-public record EraContributions(List<Campaign> campaigns, List<ObjectiveEvaluation> removals, List<Phase> phases) {
+public record EraContributions(
+        List<Campaign> campaigns, List<ObjectiveEvaluation> removals, List<Phase> phases, RevisionReplay revision) {
+    public EraContributions(List<Campaign> campaigns, List<ObjectiveEvaluation> removals, List<Phase> phases) {
+        this(campaigns, removals, phases, null);
+    }
+
+    public EraContributions withRevision(RevisionReplay replay) {
+        return new EraContributions(campaigns, removals, phases, replay);
+    }
+
     public static final EraContributions EMPTY = new EraContributions(List.of(), List.of(), List.of());
 
     public EraContributions {
@@ -109,7 +118,10 @@ public record EraContributions(List<Campaign> campaigns, List<ObjectiveEvaluatio
         var history = new ArrayList<>(phases);
         history.addAll(shifts);
         return new EraContributions(
-                declarations.isEmpty() ? campaigns : declarations, attempts.isEmpty() ? removals : attempts, history);
+                declarations.isEmpty() ? campaigns : declarations,
+                attempts.isEmpty() ? removals : attempts,
+                history,
+                revision);
     }
 
     public List<ObjectiveEvaluation> evaluate(EraResolutionCompleted result, Function<UUID, FutureEvent> events) {
@@ -129,6 +141,10 @@ public record EraContributions(List<Campaign> campaigns, List<ObjectiveEvaluatio
             var reason = evaluateCampaign(campaign, result, events);
             evaluations.add(new ObjectiveEvaluation(
                     campaign.player(), campaign.event(), campaign.target(), reason == Reason.QUALIFIED, reason));
+        }
+        if (revision != null) {
+            var id = revision.board().event();
+            evaluations.add(revision.evaluate(events.apply(id), clean(result, id)));
         }
         evaluations.sort(Comparator.comparing(ObjectiveEvaluation::playerId));
         return List.copyOf(evaluations);

@@ -31,6 +31,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.messaging.support.MessageBuilder;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -39,6 +40,9 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Ev
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnFutureEvent;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnOutcome;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnPayload;
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPayload;
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPlayer;
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.ObjectiveMarkRules;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
@@ -124,6 +128,31 @@ class EventsDrawnGameEventHandlerTest {
                 objectMapper,
                 clock,
                 new GameEventIngestion(processedEvents, skipMetrics, gameScope));
+    }
+
+    @Test
+    void gameStartedPinsOriginalSeatsInPayloadOrder() {
+        var game = UUID.randomUUID();
+        var first = new GameStartedPlayer(new UUID(0, 3), "Ada");
+        var second = new GameStartedPlayer(new UUID(0, 1), "Lin");
+        var third = new GameStartedPlayer(new UUID(0, 2), "Sol");
+        var payload = new GameStartedPayload(
+                game, UUID.randomUUID(), List.of(first, second, third), 3, 21, new ObjectiveMarkRules(5, 1));
+        var event = UUID.randomUUID();
+        var message = MessageBuilder.fromMessage(KafkaTestMessages.withHeaders(payload, event, "GameStarted", 1))
+                .setHeader("gameId", game.toString())
+                .build();
+        given(processedEvents.claim(event, "futureevent.rules")).willReturn(true, false);
+
+        consumer.pinRules(message);
+        consumer.pinRules(message);
+
+        then(eraIndex)
+                .should()
+                .pinObjectiveRules(
+                        game,
+                        new FutureEventEraIndexPort.ObjectiveRules(
+                                5, List.of(first.playerId(), second.playerId(), third.playerId())));
     }
 
     @Test

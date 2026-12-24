@@ -27,6 +27,7 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
@@ -53,6 +54,7 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
     private static final String ERA_AGGREGATE_TYPE = "Era";
 
     private final FutureEventEraIndexPort eraIndex;
+    private final RoundHandoffPort handoffs;
     private final FutureEventRepository futureEvents;
     private final SettleCascadeCarryForwardUseCase settleCascades;
     private final TimelineEventPublisher publisher;
@@ -69,6 +71,7 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
     @SuppressWarnings("java:S9352")
     ResolveEraCommandHandler(
             FutureEventEraIndexPort eraIndex,
+            RoundHandoffPort handoffs,
             FutureEventRepository futureEvents,
             SettleCascadeCarryForwardUseCase settleCascades,
             TimelineEventPublisher publisher,
@@ -80,6 +83,7 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
             Clock clock,
             ExecutionEntropy entropy) {
         this.eraIndex = eraIndex;
+        this.handoffs = handoffs;
         this.futureEvents = futureEvents;
         this.settleCascades = settleCascades;
         this.publisher = publisher;
@@ -249,7 +253,7 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
                 && !accumulator.terminalResolutions().isEmpty()) {
             var result = new EraResolutionCompleted(gameId, eraNumber, accumulator.terminalResolutions());
             if (eraIndex.objectiveEras(gameId) > 0) {
-                result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents);
+                result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents, handoffs);
             }
             publisher.publish(TimelineEventEnvelope.create(
                     gameId, ERA_AGGREGATE_TYPE, gameId, TimelineEventEnvelope.SCHEMA_VERSION_V1, result, clock));

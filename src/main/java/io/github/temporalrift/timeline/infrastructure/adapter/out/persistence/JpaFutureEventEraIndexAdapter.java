@@ -69,13 +69,16 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
     }
 
     @Override
-    public void pinObjectiveRules(UUID gameId, int maxEras) {
-        games.pinRules(gameId, maxEras);
+    public void pinObjectiveRules(UUID gameId, ObjectiveRules rules) {
+        games.pinRules(gameId, mapper.writeValueAsString(rules));
+        if (!rules.equals(objectiveRules(gameId).orElseThrow())) {
+            throw new IllegalStateException("Conflicting objective rules or seat order");
+        }
     }
 
     @Override
-    public int objectiveEras(UUID gameId) {
-        return games.findById(gameId).map(ObjectiveGameEntity::maxEras).orElse(0);
+    public Optional<ObjectiveRules> objectiveRules(UUID gameId) {
+        return games.findById(gameId).map(game -> mapper.readValue(game.rules(), ObjectiveRules.class));
     }
 
     @Override

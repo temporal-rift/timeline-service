@@ -73,7 +73,7 @@
     </createTable>
     <createTable tableName="objective_game">
       <column name="game_id" type="UUID"><constraints primaryKey="true" nullable="false"/></column>
-      <column name="max_eras" type="INT"><constraints nullable="false"/></column>
+      <column name="rules" type="TEXT"><constraints nullable="false"/></column>
     </createTable>
     <createTable tableName="objective_era">
       <column name="game_id" type="UUID"><constraints nullable="false"/></column>

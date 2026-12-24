@@ -14,6 +14,9 @@ public record ObjectiveEvaluation(UUID playerId, UUID eventId, UUID targetOutcom
         INFEASIBLE,
         BLOCKED,
         NOT_LEADING,
+        NOT_CAUSAL,
+        REFERENCE_REMOVED,
+        NO_VALID_COMPARISON,
         RESTART_INELIGIBLE
     }
 

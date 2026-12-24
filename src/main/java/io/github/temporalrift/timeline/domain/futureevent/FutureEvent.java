@@ -321,6 +321,13 @@ public final class FutureEvent {
         return new SimultaneousShiftResult(events, movedAlone, directGains);
     }
 
+    /** Measure a candidate before selecting copies, without changing the simultaneous tier's opening. */
+    public int standaloneGain(SimultaneousShift candidate, int floor, int ceiling) {
+        var scratch = new FutureEvent(id, outcomes, null, stalled, collidedPairs, writtenOutcome, erasures);
+        scratch.applyShift(candidate.shift(), candidate.magnitude(), floor, ceiling);
+        return directGain(candidate.shift(), scratch);
+    }
+
     private int directGain(ProbabilityShift shift, FutureEvent standalone) {
         UUID target = switch (shift) {
             case ProbabilityShift.Push(var destination) -> destination;
@@ -832,6 +839,22 @@ public final class FutureEvent {
         int upper = Math.min(ceiling, sum - floor);
         int clampedFirst = Math.clamp(desiredFirst, lower, upper);
         return new int[] {clampedFirst, sum - clampedFirst};
+    }
+
+    /** A private probability board has no draw result, entropy or publication history. */
+    public record Board(UUID event, List<Outcome> outcomes, List<CollidedPair> collisions, WrittenOutcome writing) {
+        public Board {
+            outcomes = List.copyOf(outcomes);
+            collisions = List.copyOf(collisions);
+        }
+
+        public FutureEvent restore() {
+            return new FutureEvent(event, outcomes, null, false, collisions, writing, List.of());
+        }
+    }
+
+    public Board board() {
+        return new Board(id, outcomes, collidedPairs, writtenOutcome);
     }
 
     public UUID id() {

@@ -193,8 +193,10 @@ class ReplayRoundActionsCommandHandlerTest {
         handler.receive(two, empty);
         var order = inOrder(handoffs);
         order.verify(handoffs).save(two, waiting);
-        order.verify(handoffs).save(one, Handoff.PROCESSED);
-        order.verify(handoffs).save(two, Handoff.PROCESSED);
+        var settled = new Handoff(true, empty, true, false);
+        order.verify(handoffs).save(one, settled);
+        order.verify(handoffs).save(two, settled);
+        assertThat(settled.requestResolution().ready()).isFalse();
     }
 
     @Test
@@ -321,11 +323,12 @@ class ReplayRoundActionsCommandHandlerTest {
         var event = drafted(id, outcome(x, 50), outcome(UUID.randomUUID(), 45), outcome(z, 5));
         event.sealOutcome(z);
         var key = objectiveSecondRound(event);
-        handler.receive(key, new FrozenRound(List.of(specialAction("ANNIHILATE", id, x)), Set.of()));
+        var input = new FrozenRound(List.of(specialAction("ANNIHILATE", id, x)), Set.of());
+        handler.receive(key, input);
         assertThat(probabilityOf(event, x)).isEqualTo(50);
         then(weaverChainSaga).shouldHaveNoInteractions();
         then(publisher).should().publish(argThat(envelope -> envelope.payload() instanceof SpecialRejectedEvent));
-        then(handoffs).should().save(key, Handoff.PROCESSED);
+        then(handoffs).should().save(key, new Handoff(true, input, true, false));
     }
 
     @Test
@@ -683,6 +686,62 @@ class ReplayRoundActionsCommandHandlerTest {
         then(resolveEra).should().resolve(GAME_ID, ERA_NUMBER);
     }
 
+    @Test
+    void replayKeepsTheOriginalReferenceAndRecomputesLaterAlliedMovementOnce() {
+        var id = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var leader = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var event = drafted(id, outcome(leader, 60), outcome(target, 25), outcome(UUID.randomUUID(), 15));
+        var one = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        var two = new Coordinate(GAME_ID, ERA_NUMBER, 2);
+        var states = rememberHandoffs();
+        states.put(one, Handoff.EMPTY.close());
+        states.put(two, Handoff.EMPTY.close());
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(
+                        GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of())));
+        given(futureEvents.findById(id)).willReturn(event);
+        given(rules.swingShift(CardGrade.I)).willReturn(15);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        var history = new java.util.concurrent.atomic.AtomicReference<>(EraContributions.EMPTY);
+        given(eraIndex.contributions(GAME_ID, ERA_NUMBER)).willAnswer(_ -> Optional.of(history.get()));
+        willAnswer(call -> history.getAndSet(call.getArgument(2)))
+                .given(eraIndex)
+                .saveContributions(eq(GAME_ID), eq(ERA_NUMBER), any());
+        var rewrite = specialActionBy(actor, "REWRITE", id, target);
+        var swing = cardPlayedByGraded(actor, "SWING", CardGrade.I, id, leader, target);
+        var ally = cardPlayedByGraded(UUID.randomUUID(), "PUSH", CardGrade.I, id, null, target);
+        var first = new FrozenRound(List.of(rewrite, swing), Set.of());
+        var second = new FrozenRound(List.of(ally), Set.of());
+
+        handler.receive(two, second);
+        handler.receive(one, first);
+        handler.receive(two, second);
+        handler.receive(one, first);
+
+        assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(38, 50, 12);
+        var comparison = history.get().revision();
+        assertThat(comparison.references()).containsExactly(leader);
+        assertThat(comparison.board().outcomes())
+                .extracting(Outcome::probability)
+                .containsExactly(52, 35, 13);
+        assertThat(comparison.evaluate(event, true).reason()).isEqualTo(Reason.QUALIFIED);
+        assertThat(history.get().phases()).hasSize(2);
+
+        var third = new Coordinate(GAME_ID, ERA_NUMBER, 3);
+        states.put(third, Handoff.EMPTY.close());
+        event.writeOutcome(leader, 1).orElseThrow();
+        given(eraIndex.writing(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new Writing(UUID.randomUUID(), id, leader, 41)));
+        handler.receive(third, new FrozenRound(List.of(), Set.of()));
+        assertThat(history.get().revision().guard()).isEqualTo(41);
+        assertThat(history.get().phases()).hasSize(2);
+    }
+
     private Map<Coordinate, Handoff> rememberHandoffs() {
         var saved = new HashMap<Coordinate, Handoff>();
         given(handoffs.lock(any())).willAnswer(call -> saved.getOrDefault(call.getArgument(0), Handoff.EMPTY));
@@ -808,6 +867,84 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
+    void objectiveMimicSkipsOwnCardsCancelledTransfersAndZeroGain() {
+        var id = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var source = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var ally = UUID.randomUUID();
+        var blocked = UUID.randomUUID();
+        var event = drafted(id, outcome(target, 40), outcome(source, 30), outcome(UUID.randomUUID(), 30));
+        event.sealOutcome(source);
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(
+                        GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of())));
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 2))).willReturn(Handoff.EMPTY);
+        given(futureEvents.findById(id)).willReturn(event);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        given(rules.swingShift(CardGrade.I)).willReturn(10);
+        given(eraIndex.objectiveRules(GAME_ID))
+                .willReturn(Optional.of(new FutureEventEraIndexPort.ObjectiveRules(5, List.of(actor, ally, blocked))));
+        var swing = cardPlayedByGraded(blocked, "SWING", CardGrade.I, id, source, target);
+        var own = cardPlayedByGraded(actor, "PUSH", CardGrade.I, id, null, target);
+        var cancelled = cardPlayedByGraded(ally, "PUSH", CardGrade.I, id, null, target);
+        handler.receive(
+                key,
+                new FrozenRound(
+                        List.of(own, cancelled, mimic(actor, id, target), swing), Set.of(cancelled.envelopeEventId())));
+
+        assertThat(probabilityOf(event, target)).isEqualTo(50);
+        then(publisher)
+                .should()
+                .publish(argThat(message -> message.payload()
+                        .equals(new MimicCopyResolved(GAME_ID, ERA_NUMBER, 1, actor, id, target, false, false))));
+    }
+
+    @Test
+    void objectiveMimicBreaksEqualEffectiveGainsByOriginalSeatInsteadOfPlayerId() {
+        var id = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var source = UUID.randomUUID();
+        var first = new UUID(0, 3);
+        var second = new UUID(0, 1);
+        var actor = new UUID(0, 2);
+        var event = drafted(id, outcome(target, 40), outcome(source, 30), outcome(UUID.randomUUID(), 30));
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(
+                        GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of())));
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 2))).willReturn(Handoff.EMPTY);
+        given(futureEvents.findById(id)).willReturn(event);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        given(rules.swingShift(CardGrade.I)).willReturn(10);
+        given(eraIndex.objectiveRules(GAME_ID))
+                .willReturn(Optional.of(new FutureEventEraIndexPort.ObjectiveRules(5, List.of(first, second, actor))));
+        var swing = cardPlayedByGraded(first, "SWING", CardGrade.I, id, source, target);
+        var push = cardPlayedByGraded(second, "PUSH", CardGrade.I, id, null, target);
+        handler.receive(key, new FrozenRound(List.of(push, mimic(actor, id, target), swing), Set.of()));
+
+        var trace = ArgumentCaptor.forClass(EraContributions.class);
+        then(eraIndex).should().saveContributions(eq(GAME_ID), eq(ERA_NUMBER), trace.capture());
+        assertThat(trace.getValue().phases().getFirst().effects())
+                .filteredOn(effect -> effect.player().equals(actor))
+                .singleElement()
+                .satisfies(copy -> {
+                    assertThat(copy.source()).isEqualTo(source);
+                    assertThat(copy.target()).isEqualTo(target);
+                    assertThat(copy.gain()).isEqualTo(10);
+                });
+    }
+
+    @Test
     void objectiveRallyCannotCreditAnAllyWhenThePersonalPushIsCancelled() {
         var id = UUID.randomUUID();
         var target = UUID.randomUUID();
@@ -876,7 +1013,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close(), Handoff.PROCESSED);
         handler.receive(key, round);
         handler.receive(key, round);
-        then(handoffs).should().save(key, Handoff.PROCESSED);
+        then(handoffs).should().save(key, new Handoff(true, round, true, false));
         then(buffer).shouldHaveNoInteractions();
     }
 

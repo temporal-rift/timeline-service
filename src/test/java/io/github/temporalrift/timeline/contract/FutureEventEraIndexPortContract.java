@@ -1,7 +1,9 @@
 package io.github.temporalrift.timeline.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.api.DisplayName;
@@ -9,10 +11,41 @@ import org.junit.jupiter.api.Test;
 
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.ObjectiveRules;
 
 public interface FutureEventEraIndexPortContract {
 
     FutureEventEraIndexPort eraIndex();
+
+    @Test
+    default void originalSeatsAreImmutableAcrossRedeliveryAndScopedToTheGame() {
+        var game = UUID.randomUUID();
+        var other = UUID.randomUUID();
+        var seats = List.of(new UUID(0, 3), new UUID(0, 1), new UUID(0, 2));
+        var rules = new ObjectiveRules(5, seats);
+        var reordered = new ObjectiveRules(5, seats.reversed());
+        var index = eraIndex();
+        assertThat(index.objectiveEras(game)).isZero();
+        index.pinObjectiveRules(game, rules);
+        index.pinObjectiveRules(game, rules);
+        index.pinObjectiveRules(other, reordered);
+        assertThatThrownBy(() -> index.pinObjectiveRules(game, reordered)).isInstanceOf(IllegalStateException.class);
+        assertThat(index.objectiveRules(game)).contains(rules);
+        assertThat(index.objectiveRules(other)).contains(reordered);
+        assertThat(index.objectiveEras(game)).isEqualTo(5);
+    }
+
+    @Test
+    default void rejectsEmptyDuplicateAndUnknownSeats() {
+        var player = UUID.randomUUID();
+        var duplicate = List.of(player, player);
+        List<UUID> empty = List.of();
+        assertThatThrownBy(() -> new ObjectiveRules(5, empty)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ObjectiveRules(5, duplicate)).isInstanceOf(IllegalArgumentException.class);
+        var rules = new ObjectiveRules(5, List.of(player));
+        var missing = UUID.randomUUID();
+        assertThatThrownBy(() -> rules.seatOf(missing)).isInstanceOf(IllegalStateException.class);
+    }
 
     @Test
     @DisplayName("era index: events of a game and era come back ordered by reveal index")

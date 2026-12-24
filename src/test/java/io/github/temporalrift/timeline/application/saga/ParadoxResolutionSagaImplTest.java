@@ -59,6 +59,7 @@ import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionPhaseRepository.CreateResult;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.StubExecutionEntropy;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
@@ -88,6 +89,9 @@ class ParadoxResolutionSagaImplTest {
 
     @Mock
     FutureEventEraIndexPort eraIndex;
+
+    @Mock
+    RoundHandoffPort handoffs;
 
     @Mock
     EraPlayersPort eraPlayers;
@@ -131,6 +135,7 @@ class ParadoxResolutionSagaImplTest {
                 stateManager,
                 futureEvents,
                 eraIndex,
+                handoffs,
                 eraPlayers,
                 publisher,
                 rules,
@@ -1576,6 +1581,9 @@ class ParadoxResolutionSagaImplTest {
 
     private ParadoxResolutionPhase objectiveDeadHeat(UUID id, List<UUID> outcomes, List<Submission> submissions) {
         given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(handoffs.lock(any()))
+                .willReturn(new RoundHandoffPort.Handoff(
+                        true, new RoundHandoffPort.FrozenRound(List.of(), java.util.Set.of()), true, false));
         given(eraIndex.connections(GAME_ID, ERA_NUMBER))
                 .willReturn(
                         Optional.of(WeaverConnections.atOpening(WeaverConnections.Lineage.EMPTY, Map.of(), List.of())));

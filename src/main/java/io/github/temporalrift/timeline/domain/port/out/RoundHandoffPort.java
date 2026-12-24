@@ -46,7 +46,8 @@ public interface RoundHandoffPort {
         }
 
         public Handoff finish() {
-            return resolutionRequested ? PROCESSED.requestResolution() : PROCESSED;
+            // The private replay needs the original plan until the era retires.
+            return new Handoff(true, input, true, resolutionRequested);
         }
 
         public Handoff close() {
@@ -58,7 +59,7 @@ public interface RoundHandoffPort {
         }
 
         public boolean ready() {
-            return closed && input != null;
+            return closed && input != null && !settled;
         }
     }
 }

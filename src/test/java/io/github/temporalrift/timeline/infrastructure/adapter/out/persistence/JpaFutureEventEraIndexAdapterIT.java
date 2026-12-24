@@ -40,9 +40,16 @@ import io.github.temporalrift.timeline.domain.futureevent.ProbabilityShift;
 import io.github.temporalrift.timeline.domain.futureevent.SimultaneousShift;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.ObjectiveRules;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
+import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
@@ -95,6 +102,18 @@ class JpaFutureEventEraIndexAdapterIT {
     @Autowired
     JsonMapper mapper;
 
+    @Test
+    void pinsOriginalSeatOrderAcrossRedelivery() {
+        var game = UUID.randomUUID();
+        var seats = List.of(new UUID(0, 3), new UUID(0, 1), new UUID(0, 2));
+        var rules = new ObjectiveRules(5, seats);
+        eraIndex.pinObjectiveRules(game, rules);
+        eraIndex.pinObjectiveRules(game, rules);
+        var reordered = new ObjectiveRules(5, seats.reversed());
+        assertThatThrownBy(() -> eraIndex.pinObjectiveRules(game, reordered)).isInstanceOf(IllegalStateException.class);
+        assertThat(eraIndex.objectiveRules(game)).contains(rules);
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void settlementUsesPersistedPersonalEvidenceAndCannotBeOverwritten(boolean reactive) {
@@ -117,7 +136,7 @@ class JpaFutureEventEraIndexAdapterIT {
                                 new Outcome(erased, "x", 50),
                                 new Outcome(UUID.randomUUID(), "y", 30),
                                 new Outcome(UUID.randomUUID(), "z", 20)))));
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(activist, eraser)));
         eraIndex.open(new EraOpeningPublished(
                 game,
                 1,
@@ -150,7 +169,12 @@ class JpaFutureEventEraIndexAdapterIT {
                 List.of(
                         new TerminalResolution(event, 0, TerminalState.OUTCOME_APPLIED, other),
                         new TerminalResolution(erasedEvent, 1, TerminalState.STALLED, null)));
-        var completed = settlement.complete(terminal, events);
+        var handoffs = mock(RoundHandoffPort.class);
+        given(handoffs.lock(new Coordinate(game, 1, 1))).willReturn(settled("RALLY", activist, event, target));
+        given(handoffs.lock(new Coordinate(game, 1, 2))).willReturn(settled("ANNIHILATE", eraser, erasedEvent, erased));
+        given(handoffs.lock(new Coordinate(game, 1, 3)))
+                .willReturn(new Handoff(true, new FrozenRound(List.of(), java.util.Set.of()), true, true));
+        var completed = settlement.complete(terminal, events, handoffs);
         assertThat(completed.objectiveEvaluations())
                 .containsExactlyInAnyOrder(
                         new ObjectiveEvaluation(activist, event, target, true, Reason.QUALIFIED),
@@ -158,6 +182,24 @@ class JpaFutureEventEraIndexAdapterIT {
         assertThatThrownBy(() -> eraIndex.complete(terminal)).isInstanceOf(IllegalStateException.class);
         assertThat(eraIndex.settlement(game, 1)).contains(completed);
         assertThat(eraIndex.contributions(game, 1).orElseThrow().phases()).containsExactly(phase);
+    }
+
+    private static Handoff settled(String kind, UUID player, UUID event, UUID outcome) {
+        var action = new BufferedAction(
+                ActionKind.SPECIAL_ACTION_PLAYED,
+                null,
+                kind,
+                player,
+                null,
+                event,
+                null,
+                null,
+                outcome,
+                null,
+                null,
+                null,
+                UUID.randomUUID());
+        return new Handoff(true, new FrozenRound(List.of(action), java.util.Set.of()), true, false);
     }
 
     @Test
@@ -182,7 +224,7 @@ class JpaFutureEventEraIndexAdapterIT {
 
     private UUID seedConnections(String json) {
         var game = UUID.randomUUID();
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(UUID.randomUUID())));
         assertThat(eraIndex.open(new EraOpeningPublished(game, 3, List.of()))).isTrue();
         assertThat(objectives.saveConnections(game, 3, json)).isOne();
         return game;
@@ -202,7 +244,7 @@ class JpaFutureEventEraIndexAdapterIT {
                         List.of(
                                 new EraOpeningPublished.Branch(outcome, 60, true),
                                 new EraOpeningPublished.Branch(UUID.randomUUID(), 40, true)))));
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(UUID.randomUUID())));
         assertThat(eraIndex.open(opening)).isTrue();
         var links = List.of(
                 new Link(UUID.randomUUID(), UUID.randomUUID(), 1), new Link(UUID.randomUUID(), UUID.randomUUID(), 2));
@@ -243,7 +285,7 @@ class JpaFutureEventEraIndexAdapterIT {
                         List.of(
                                 new EraOpeningPublished.Branch(outcome, 60, true),
                                 new EraOpeningPublished.Branch(UUID.randomUUID(), 40, true)))));
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(UUID.randomUUID())));
         assertThat(eraIndex.objectiveEras(game)).isEqualTo(5);
         assertThat(eraIndex.open(reference)).isTrue();
         var writing = new Writing(UUID.randomUUID(), event, outcome, 61);
@@ -280,7 +322,7 @@ class JpaFutureEventEraIndexAdapterIT {
     void settledEraRejectsNewReservationsAndWritings() {
         var game = UUID.randomUUID();
         var player = UUID.randomUUID();
-        eraIndex.pinObjectiveRules(game, 5);
+        eraIndex.pinObjectiveRules(game, new ObjectiveRules(5, List.of(UUID.randomUUID())));
         eraIndex.open(new EraOpeningPublished(game, 1, List.of()));
         eraIndex.complete(new EraResolutionCompleted(game, 1, List.of()));
 

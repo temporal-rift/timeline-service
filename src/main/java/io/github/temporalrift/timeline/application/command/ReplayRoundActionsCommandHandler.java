@@ -48,6 +48,7 @@ import io.github.temporalrift.timeline.domain.futureevent.FutureEventNotFoundExc
 import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.futureevent.ProbabilityBand;
 import io.github.temporalrift.timeline.domain.futureevent.ProbabilityShift;
+import io.github.temporalrift.timeline.domain.futureevent.RevisionReplay;
 import io.github.temporalrift.timeline.domain.futureevent.SimultaneousShift;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.FactionBetWindowRulesPort;
@@ -394,9 +395,11 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var events = new ReplayEvents(mode);
         if (!input.actions().isEmpty()) {
             replayActions(gameId, eraNumber, roundNumber, input, events, mode);
-            if (mode == ReplayMode.OBJECTIVE) {
-                events.saveContributions(gameId, eraNumber);
-            }
+        } else if (mode == ReplayMode.OBJECTIVE && roundNumber == FINAL_ROUND) {
+            events.prepareComparison(new Coordinate(gameId, eraNumber, roundNumber), input);
+        }
+        if (mode == ReplayMode.OBJECTIVE) {
+            events.saveContributions(gameId, eraNumber);
         }
         // Every round close republishes current state for entitlements earned in an earlier round, including a
         // round with no buffered actions at all.
@@ -498,23 +501,18 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
         var acceptedThreads = resolveBeforeShifts(
                 new Coordinate(gameId, eraNumber, roundNumber), submitted, sorted, cancelled, events);
+        if (mode == ReplayMode.OBJECTIVE) {
+            events.prepareComparison(new Coordinate(gameId, eraNumber, roundNumber), input);
+        }
 
         var corruptTargets = resolveCorruptTargets(sorted, cancelled);
         var amplifyMultipliers = resolveAmplifyMultipliers(sorted, eligibleActionByPlayer, cancelled);
         var redirectedActions = resolveRedirectedActions(sorted, eligibleActionByPlayer, cancelled);
-        // A submitted transfer can match a Mimic on a stalled event, whose weights stay locked.
-        var mimics = resolveMimicTargets(submitted, cancelled);
         // Defensive, not just relying on the producer-side invariant that RALLY is only ever buffered into
         // round 1 — even if a RALLY entry somehow reached another round's buffer, it would not be consulted.
         var rallies = new Rallies(roundNumber == 1 ? resolveRallies(sorted, cancelled) : List.of(), mode);
 
         var effectsByEvent = new LinkedHashMap<UUID, List<RoundEffect>>();
-        mimics.forEach((mimic, transfer) -> transfer.filter(_ -> events.find(mimic.targetEventId())
-                        .filter(event -> !event.stalled())
-                        .isPresent())
-                .ifPresent(correlated -> effectsByEvent
-                        .computeIfAbsent(mimic.targetEventId(), _ -> new ArrayList<>())
-                        .add(mimicEffect(mimic, correlated, rallies))));
         for (var thread : acceptedThreads) {
             var effect = threadEffect(thread, rallies);
             if (effect.isEmpty()) {
@@ -540,12 +538,16 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                                     redirectedActions.contains(action.envelopeEventId()),
                                     rallies)));
         }
+        var mimics = applyMimics(gameId, submitted, cancelled, events, byEnvelopeId, effectsByEvent, rallies);
 
         var tookEffectEnvelopeIds = new HashSet<UUID>();
         var round = new Coordinate(gameId, eraNumber, roundNumber);
         effectsByEvent.forEach((eventId, effects) -> events.find(eventId)
                 .ifPresent(futureEvent ->
                         events.applyPhase(round, futureEvent, effects, byEnvelopeId, tookEffectEnvelopeIds)));
+        if (events.comparison != null) {
+            events.compareShifts(gameId, sorted, byEnvelopeId, effectsByEvent, rallies, cancelled);
+        }
 
         applyTier(
                 sorted,
@@ -979,6 +981,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 events.mode == ReplayMode.OBJECTIVE || rules.erasedWeightToWrittenOutcome()
                         ? ErasureRedistribution.writtenOutcomeFirst(roundNumber)
                         : ErasureRedistribution.proportional();
+        events.attemptedErasures.put(eventId, Set.copyOf(targets));
         if (!futureEvent.canAnnihilate(targets, floor, ceiling, redistribution)) {
             fresh.forEach(action -> publishAnnihilateRejected(gameId, eraNumber, action));
             return fresh;
@@ -1084,31 +1087,92 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         return targets;
     }
 
-    /**
-     * Maps each live {@code MIMIC} to the same-round inward transfer ({@code PUSH} targeting,
-     * or {@code SWING} destined for, the named outcome of the same {@code FutureEvent}) played by a different
-     * player. Among several, the strongest base magnitude is copied — never the earliest, so submission timing
-     * cannot decide whose card is mimicked, and never a card moving away from the named outcome. A {@code MIMIC}
-     * with no matching inward transfer in that round has no effect.
-     */
-    private Map<BufferedAction, Optional<BufferedAction>> resolveMimicTargets(
-            List<BufferedAction> sorted, Set<UUID> cancelled) {
-        var correlations = new LinkedHashMap<BufferedAction, Optional<BufferedAction>>();
-        for (var mimic : sorted) {
+    private Map<BufferedAction, Optional<BufferedAction>> applyMimics(
+            UUID gameId,
+            List<BufferedAction> submitted,
+            Set<UUID> cancelled,
+            ReplayEvents events,
+            Map<UUID, BufferedAction> byEnvelopeId,
+            Map<UUID, List<RoundEffect>> effectsByEvent,
+            Rallies rallies) {
+        var mimics = new LinkedHashMap<BufferedAction, Optional<BufferedAction>>();
+        for (var mimic : submitted) {
             if (!isSpecial(mimic, SPECIAL_ACTION_MIMIC) || cancelled.contains(mimic.envelopeEventId())) {
                 continue;
             }
-            var transfer = sorted.stream()
-                    .filter(candidate -> !cancelled.contains(candidate.envelopeEventId()))
-                    .filter(candidate -> candidate.kind() == ActionKind.CARD_PLAYED
-                            && DIRECT_TRANSFER_TYPES.contains(candidate.cardType()))
-                    .filter(candidate -> !Objects.equals(candidate.playerId(), mimic.playerId()))
-                    .filter(candidate -> Objects.equals(candidate.targetEventId(), mimic.targetEventId()))
-                    .filter(candidate -> Objects.equals(candidate.targetOutcomeId(), mimic.targetOutcomeId()))
-                    .min(strongestMimicCandidateFirst());
-            correlations.put(mimic, transfer);
+            if (rallies.mode() == ReplayMode.OBJECTIVE) {
+                var event = events.find(mimic.targetEventId()).filter(candidate -> !candidate.stalled());
+                var source = event.flatMap(board -> effectiveSource(
+                        mimic,
+                        board,
+                        effectsByEvent.getOrDefault(board.id(), List.of()),
+                        byEnvelopeId,
+                        eraIndex.objectiveRules(gameId).orElseThrow()));
+                mimics.put(mimic, source.map(CopySource::actor));
+                source.ifPresent(
+                        copy -> effectsByEvent.get(mimic.targetEventId()).add(copyEffect(mimic, copy, rallies)));
+            } else {
+                var transfer = submittedSource(mimic, submitted, cancelled);
+                mimics.put(mimic, transfer);
+                transfer.filter(_ -> events.find(mimic.targetEventId())
+                                .filter(candidate -> !candidate.stalled())
+                                .isPresent())
+                        .ifPresent(card -> effectsByEvent
+                                .computeIfAbsent(mimic.targetEventId(), _ -> new ArrayList<>())
+                                .add(mimicEffect(mimic, card, rallies)));
+            }
         }
-        return correlations;
+        return mimics;
+    }
+
+    private record CopySource(BufferedAction actor, ProbabilityShift shift, ShiftKind kind, int gain, int seat) {}
+
+    private Optional<CopySource> effectiveSource(
+            BufferedAction mimic,
+            FutureEvent event,
+            List<RoundEffect> effects,
+            Map<UUID, BufferedAction> owners,
+            FutureEventEraIndexPort.ObjectiveRules roster) {
+        var candidates = new ArrayList<CopySource>();
+        for (var effect : effects) {
+            var owner = owners.get(effect.envelopeEventId());
+            if (owner.kind() != ActionKind.CARD_PLAYED || owner.playerId().equals(mimic.playerId())) {
+                continue;
+            }
+            var shift = effect.shift().shift();
+            var kind = switch (shift) {
+                case ProbabilityShift.Push(var target) when target.equals(mimic.targetOutcomeId()) -> ShiftKind.PUSH;
+                case ProbabilityShift.Swing(_, var target)
+                when target.equals(mimic.targetOutcomeId()) -> ShiftKind.SWING;
+                default -> null;
+            };
+            if (kind != null) {
+                int gain = event.standaloneGain(effect.shift(), rules.probabilityFloor(), rules.probabilityCeiling());
+                if (gain > 0) {
+                    candidates.add(new CopySource(owner, shift, kind, gain, roster.seatOf(owner.playerId())));
+                }
+            }
+        }
+        return candidates.stream()
+                .min(Comparator.comparingInt(CopySource::gain).reversed().thenComparingInt(CopySource::seat));
+    }
+
+    private RoundEffect copyEffect(BufferedAction mimic, CopySource copy, Rallies rallies) {
+        int base = baseMagnitude(copy.kind(), copy.actor().grade());
+        int magnitude = rallyAdjustedMagnitude(rallies, mimic, copy.kind(), mimic.targetOutcomeId(), base);
+        return new RoundEffect(mimic.envelopeEventId(), new SimultaneousShift(copy.shift(), magnitude));
+    }
+
+    private Optional<BufferedAction> submittedSource(
+            BufferedAction mimic, List<BufferedAction> sorted, Set<UUID> cancelled) {
+        return sorted.stream()
+                .filter(candidate -> !cancelled.contains(candidate.envelopeEventId()))
+                .filter(candidate -> candidate.kind() == ActionKind.CARD_PLAYED
+                        && DIRECT_TRANSFER_TYPES.contains(candidate.cardType()))
+                .filter(candidate -> !Objects.equals(candidate.playerId(), mimic.playerId()))
+                .filter(candidate -> Objects.equals(candidate.targetEventId(), mimic.targetEventId()))
+                .filter(candidate -> Objects.equals(candidate.targetOutcomeId(), mimic.targetOutcomeId()))
+                .min(strongestMimicCandidateFirst());
     }
 
     /** Largest configured base magnitude, then lowest player id — never submission time. */
@@ -1472,6 +1536,118 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         private final List<EraContributions.Campaign> campaigns = new ArrayList<>();
         private final List<ObjectiveEvaluation> removalEvaluations = new ArrayList<>();
         private final List<EraContributions.Phase> phases = new ArrayList<>();
+        private final Map<UUID, Set<UUID>> attemptedErasures = new HashMap<>();
+        private RevisionReplay comparison;
+
+        private void prepareComparison(Coordinate round, FrozenRound input) {
+            var game = round.gameId();
+            int era = round.eraNumber();
+            comparison = eraIndex.contributions(game, era)
+                    .map(EraContributions::revision)
+                    .orElse(null);
+            if (comparison != null) {
+                advanceEarlyEffects(round);
+            }
+            for (var action : input.actions()) {
+                if (!isSpecial(action, "REWRITE") || input.cancelled().contains(action.envelopeEventId())) {
+                    continue;
+                }
+                if (comparison != null || round.roundNumber() > factionBetWindow.factionBetLatestRound()) {
+                    throw new IllegalStateException("Duplicate or late Rewrite");
+                }
+                var opening = eraIndex.opening(game, era).orElseThrow().events().stream()
+                        .filter(e -> e.eventId().equals(action.targetEventId()))
+                        .findFirst()
+                        .orElseThrow();
+                comparison = RevisionReplay.lock(
+                        action.playerId(),
+                        action.targetOutcomeId(),
+                        opening,
+                        find(opening.eventId()).orElseThrow());
+            }
+        }
+
+        private void advanceEarlyEffects(Coordinate round) {
+            var replay = comparison.board().restore();
+            var actual = find(replay.id()).orElseThrow();
+            actual.outcomes().stream().filter(Outcome::sealed).forEach(o -> replay.sealOutcome(o.outcomeId()));
+            actual.writtenOutcome()
+                    .filter(_ -> replay.writtenOutcome().isEmpty())
+                    .ifPresent(w -> replay.writeOutcome(w.outcomeId(), w.roundNumber()));
+            var targets = attemptedErasures.getOrDefault(replay.id(), Set.of());
+            var redistribution = ErasureRedistribution.writtenOutcomeFirst(round.roundNumber());
+            int floor = rules.probabilityFloor();
+            int ceiling = rules.probabilityCeiling();
+            if (!targets.isEmpty() && replay.canAnnihilate(targets, floor, ceiling, redistribution)) {
+                replay.annihilateOutcomes(targets, floor, ceiling, redistribution);
+            }
+            Integer guard = round.roundNumber() == FINAL_ROUND
+                    ? eraIndex.writing(round.gameId(), round.eraNumber())
+                            .filter(w -> !w.voided() && w.eventId().equals(replay.id()))
+                            .map(Writing::highMinimum)
+                            .orElse(null)
+                    : null;
+            comparison = comparison.checkpoint(replay, guard);
+        }
+
+        private void compareShifts(
+                UUID game,
+                List<BufferedAction> sorted,
+                Map<UUID, BufferedAction> owners,
+                Map<UUID, List<RoundEffect>> factual,
+                Rallies rallies,
+                Set<UUID> cancelled) {
+            var replay = comparison.board().restore();
+            var excluded = phases.stream()
+                    .filter(p -> p.event().equals(replay.id()))
+                    .flatMap(p -> p.effects().stream())
+                    .filter(comparison::excludes)
+                    .map(EraContributions.Effect::identity)
+                    .collect(Collectors.toSet());
+            var retained = new ArrayList<RoundEffect>();
+            var cards = indexActionsByPlayer(sorted.stream()
+                    .filter(a -> a.kind() == ActionKind.CARD_PLAYED)
+                    .toList());
+            var corrupt = resolveCorruptTargets(sorted, cancelled);
+            var amplify = resolveAmplifyMultipliers(sorted, cards, cancelled);
+            var redirect = resolveRedirectedActions(sorted, cards, cancelled);
+            for (var effect : factual.getOrDefault(replay.id(), List.of())) {
+                var id = effect.envelopeEventId();
+                var owner = owners.get(id);
+                if (excluded.contains(id) || isSpecial(owner, SPECIAL_ACTION_MIMIC)) {
+                    continue;
+                }
+                retained.add(
+                        owner.kind() == ActionKind.CARD_PLAYED
+                                ? shifterEffect(
+                                        owner,
+                                        replay,
+                                        corrupt.containsKey(id),
+                                        amplify.getOrDefault(id, 1.0),
+                                        redirect.contains(id),
+                                        rallies)
+                                : effect);
+            }
+            for (var action : sorted) {
+                if (isSpecial(action, SPECIAL_ACTION_MIMIC)
+                        && replay.id().equals(action.targetEventId())
+                        && !cancelled.contains(action.envelopeEventId())
+                        && !excluded.contains(action.envelopeEventId())) {
+                    effectiveSource(
+                                    action,
+                                    replay,
+                                    retained,
+                                    owners,
+                                    eraIndex.objectiveRules(game).orElseThrow())
+                            .ifPresent(source -> retained.add(copyEffect(action, source, rallies)));
+                }
+            }
+            comparison = comparison.advance(
+                    retained.stream().map(RoundEffect::shift).toList(),
+                    !excluded.isEmpty(),
+                    rules.probabilityFloor(),
+                    rules.probabilityCeiling());
+        }
 
         /**
          * Resolves every same-round effect on one event at once and persists the result. A card took effect when its
@@ -1559,11 +1735,14 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         }
 
         private void saveContributions(UUID game, int era) {
-            if (campaigns.isEmpty() && removalEvaluations.isEmpty() && phases.isEmpty()) {
+            if (comparison == null && campaigns.isEmpty() && removalEvaluations.isEmpty() && phases.isEmpty()) {
                 return;
             }
             var history = eraIndex.contributions(game, era).orElse(EraContributions.EMPTY);
-            eraIndex.saveContributions(game, era, history.append(campaigns, removalEvaluations, phases));
+            eraIndex.saveContributions(
+                    game,
+                    era,
+                    history.append(campaigns, removalEvaluations, phases).withRevision(comparison));
         }
 
         private void armTapestry(Coordinate round, BufferedAction action) {

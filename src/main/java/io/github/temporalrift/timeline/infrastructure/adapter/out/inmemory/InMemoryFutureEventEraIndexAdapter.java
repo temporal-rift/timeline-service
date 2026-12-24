@@ -33,7 +33,7 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
 
     private record Era(UUID gameId, int number) {}
 
-    private final Table<UUID, Integer> games;
+    private final Table<UUID, ObjectiveRules> games;
     private final Table<Era, EraOpeningPublished> openings;
     private final Table<Era, Writing> writings;
     private final Table<Era, Reservation> reservations;
@@ -67,13 +67,16 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
     private final Table<Era, EraResolutionCompleted> settlements;
 
     @Override
-    public void pinObjectiveRules(UUID gameId, int maxEras) {
-        games.insertIfAbsent(gameId, maxEras);
+    public void pinObjectiveRules(UUID gameId, ObjectiveRules rules) {
+        games.insertIfAbsent(gameId, rules);
+        if (!rules.equals(objectiveRules(gameId).orElseThrow())) {
+            throw new IllegalStateException("Conflicting objective rules or seat order");
+        }
     }
 
     @Override
-    public int objectiveEras(UUID gameId) {
-        return games.find(gameId).orElse(0);
+    public Optional<ObjectiveRules> objectiveRules(UUID gameId) {
+        return games.find(gameId);
     }
 
     @Override
