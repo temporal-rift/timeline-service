@@ -3,9 +3,27 @@ description: Install the pinned Maven distribution and restore build dependencie
 runs:
   using: composite
   steps:
+    - name: Restore Temurin 26 for Linux x64
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: ${{ runner.temp }}/temurin.tar.gz
+        key: temurin-linux-x64-${{ hashFiles('.github/actions/setup-maven/action.yml') }}
+
+    - name: Verify the pinned Temurin release
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        if [[ ! -f temurin.tar.gz ]]; then
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 10 --max-time 180 \
+            -o temurin.tar.gz 'https://github.com/adoptium/temurin26-binaries/releases/download/jdk-26.0.2.1%2B1/OpenJDK26U-jdk_x64_linux_hotspot_26.0.2.1_1.tar.gz'
+        fi
+        echo '451c12e68747bcfa2fb5a2c16b00483fedb9fa6d77bc962d30957f76ac17044d  temurin.tar.gz' | sha256sum --check
+
     - uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654
       with:
-        distribution: temurin
+        distribution: jdkfile
+        jdkFile: ${{ runner.temp }}/temurin.tar.gz
         java-version: '26'
         server-id: github
 
