@@ -2,7 +2,6 @@ package io.github.temporalrift.timeline.infrastructure.adapter.in.kafka;
 
 import static org.springframework.transaction.annotation.Propagation.REQUIRES_NEW;
 
-import java.util.Objects;
 import java.util.Set;
 
 import org.springframework.messaging.Message;
@@ -12,14 +11,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract;
 import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract.ActionRoundClosedPayload;
-import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract.ActivistDeclarationMode;
-import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract.ActivistDeclarationRecordedPayload;
-import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract.CardPlayedPayload;
 import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract.CardType;
 import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract.ParadoxResolutionCardPlayedPayload;
 import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract.ParadoxResolutionPassedPayload;
-import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract.SpecialAction;
-import io.github.temporalrift.asyncapi.actionevents.GeneratedChannelContract.SpecialActionPlayedPayload;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EraEndedPayload;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameEndedPayload;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.ResolutionStartedPayload;
@@ -29,25 +23,16 @@ import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUse
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 
 /**
- * Buffers actions and applies round, resolution, chain, and cleanup records in one record transaction.
+ * Applies public round closes, paradox decisions and cleanup in one record transaction.
  * Invoked synchronously by {@link TimelineGameEventsKafkaConsumer} after preceding era initialization
  * and drafting transactions have committed.
  */
 @Component
 class RoundResolutionGameEventHandler {
 
-    private static final GameEventIngestion.Spec MODE_SELECTED_SPEC =
-            new GameEventIngestion.Spec("RoundActionModeSelected", "futureevent.action-mode", 1);
-    private static final GameEventIngestion.Spec CARD_PLAYED_SPEC =
-            new GameEventIngestion.Spec("CardPlayed", "futureevent.card-played", 1);
-    private static final GameEventIngestion.Spec SPECIAL_ACTION_PLAYED_SPEC =
-            new GameEventIngestion.Spec("SpecialActionPlayed", "futureevent.special-action-played", 1);
     private static final GameEventIngestion.Spec ACTION_ROUND_CLOSED_SPEC =
             new GameEventIngestion.Spec("ActionRoundClosed", "futureevent.action-round-closed", 1);
     private static final GameEventIngestion.Spec RESOLUTION_STARTED_SPEC =
@@ -56,8 +41,6 @@ class RoundResolutionGameEventHandler {
             new GameEventIngestion.Spec("ParadoxResolutionCardPlayed", "futureevent.paradox-resolution-card-played", 1);
     private static final GameEventIngestion.Spec PARADOX_RESOLUTION_PASSED_SPEC =
             new GameEventIngestion.Spec("ParadoxResolutionPassed", "futureevent.paradox-resolution-passed", 1);
-    private static final GameEventIngestion.Spec ACTIVIST_DECLARATION_RECORDED_SPEC =
-            new GameEventIngestion.Spec("ActivistDeclarationRecorded", "futureevent.activist-declaration-recorded", 1);
     private static final GameEventIngestion.Spec ERA_ENDED_SPEC =
             new GameEventIngestion.Spec("EraEnded", "futureevent.era-ended", 1);
     private static final GameEventIngestion.Spec GAME_ENDED_SPEC =
@@ -65,47 +48,10 @@ class RoundResolutionGameEventHandler {
     private static final GameEventIngestion.Spec WEAVER_SAGA_GAME_ENDED_SPEC =
             new GameEventIngestion.Spec("GameEnded", "weaverchain.game-ended", 1);
 
-    // The generated CardType/SpecialAction enums carry every value declared across the whole action-event
-    // contract, including ones this consumer intentionally doesn't buffer (e.g. CardType.STABILIZE/DETONATE,
-    // SpecialAction.FULFILLMENT/REWRITE/... have no effect in replay). Filtering to exactly this set preserves that
-    // existing scope -- it is not the same thing as "every type the schema knows about." FORESIGHT is buffered
-    // because it writes its event's outcome, which a later or same-round Annihilate may route weight to.
-    private static final Set<CardType> KNOWN_CARD_TYPES = Set.of(
-            CardType.PUSH,
-            CardType.SUPPRESS,
-            CardType.SWING,
-            CardType.COLLIDE,
-            CardType.AMPLIFY,
-            CardType.NULLIFY,
-            CardType.REDIRECT,
-            CardType.STALL,
-            CardType.INTERCEPT,
-            CardType.SCAN,
-            CardType.TRACE,
-            CardType.DECOY,
-            CardType.JAM);
-
-    private static final Set<SpecialAction> KNOWN_SPECIAL_ACTIONS = Set.of(
-            SpecialAction.SEAL,
-            SpecialAction.ANNIHILATE,
-            SpecialAction.FORESIGHT,
-            SpecialAction.CORRUPT,
-            SpecialAction.MIMIC,
-            SpecialAction.CASCADE,
-            SpecialAction.THREAD,
-            SpecialAction.TAPESTRY,
-            SpecialAction.REWEAVE);
-
-    // Only these CardPlayed types ever consult grade in resolution —
-    // an unrecognized/missing wire grade must not block buffering every other known card type too.
-    private static final Set<CardType> GRADE_BEARING_CARD_TYPES =
-            Set.of(CardType.PUSH, CardType.SUPPRESS, CardType.SWING, CardType.AMPLIFY);
-
     // Of ParadoxResolutionCardPlayed's eligible types (PUSH, SUPPRESS, STABILIZE, DETONATE), only these two
     // consult grade — STABILIZE/DETONATE must not be dropped over an unrecognized/missing wire grade.
     private static final Set<CardType> GRADE_BEARING_PARADOX_CARD_TYPES = Set.of(CardType.PUSH, CardType.SUPPRESS);
 
-    private final RoundActionBufferPort buffer;
     private final ReplayRoundActionsUseCase replayRoundActions;
 
     private final PlayParadoxResolutionCardUseCase playParadoxResolutionCard;
@@ -117,7 +63,6 @@ class RoundResolutionGameEventHandler {
     private final GameEventIngestion ingestion;
 
     RoundResolutionGameEventHandler(
-            RoundActionBufferPort buffer,
             ReplayRoundActionsUseCase replayRoundActions,
             PlayParadoxResolutionCardUseCase playParadoxResolutionCard,
             PassParadoxResolutionUseCase passParadoxResolution,
@@ -126,7 +71,6 @@ class RoundResolutionGameEventHandler {
             CascadeCarryForwardPort cascadeCarryForward,
             ObjectMapper objectMapper,
             GameEventIngestion ingestion) {
-        this.buffer = buffer;
         this.replayRoundActions = replayRoundActions;
 
         this.playParadoxResolutionCard = playParadoxResolutionCard;
@@ -140,41 +84,21 @@ class RoundResolutionGameEventHandler {
 
     @Transactional(propagation = REQUIRES_NEW)
     public void handle(Message<Object> message) {
-        acceptMode(message);
-        ingestion.accept(message, CARD_PLAYED_SPEC).ifPresent(envelope -> {
-            var payload = GameEventPayloads.read(objectMapper, message.getPayload(), CardPlayedPayload.class);
-            if (payload.cardType() == null || !KNOWN_CARD_TYPES.contains(payload.cardType())) {
-                return;
-            }
-            var grade = toGrade(payload.grade());
-            if (GRADE_BEARING_CARD_TYPES.contains(payload.cardType()) && grade == null) {
-                // Unrecognized/missing grade on a grade-bearing type — safely skip only this card, not every
-                // other known cardType, which never consults grade at all.
-                return;
-            }
-            buffer.save(
-                    payload.gameId(),
-                    payload.eraNumber(),
-                    payload.roundNumber(),
-                    toBufferedAction(payload, grade, envelope));
-        });
-        ingestion.accept(message, SPECIAL_ACTION_PLAYED_SPEC).ifPresent(envelope -> {
-            var payload = GameEventPayloads.read(objectMapper, message.getPayload(), SpecialActionPlayedPayload.class);
-            requireEnvelope(payload);
-            if (KNOWN_SPECIAL_ACTIONS.contains(payload.specialAction())) {
-                buffer.save(
-                        payload.gameId(),
-                        payload.eraNumber(),
-                        payload.roundNumber(),
-                        toBufferedAction(payload, envelope));
-            }
-        });
         ingestion.accept(message, ACTION_ROUND_CLOSED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), ActionRoundClosedPayload.class);
+            if (!envelope.gameId().equals(payload.gameId())
+                    || payload.eraNumber() < 1
+                    || payload.roundNumber() < 1
+                    || payload.roundNumber() > 3) {
+                throw new IllegalArgumentException("Invalid round close coordinates");
+            }
             replayRoundActions.replay(payload.gameId(), payload.eraNumber(), payload.roundNumber());
         });
         ingestion.accept(message, RESOLUTION_STARTED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), ResolutionStartedPayload.class);
+            if (!envelope.gameId().equals(payload.gameId()) || payload.eraNumber() < 1) {
+                throw new IllegalArgumentException("Invalid era resolution coordinates");
+            }
             replayRoundActions.requestResolution(payload.gameId(), payload.eraNumber());
         });
         ingestion.accept(message, PARADOX_RESOLUTION_CARD_PLAYED_SPEC).ifPresent(envelope -> {
@@ -200,17 +124,6 @@ class RoundResolutionGameEventHandler {
                     GameEventPayloads.read(objectMapper, message.getPayload(), ParadoxResolutionPassedPayload.class);
             passParadoxResolution.pass(payload.gameId(), payload.eraNumber(), payload.playerId());
         });
-        ingestion.accept(message, ACTIVIST_DECLARATION_RECORDED_SPEC).ifPresent(envelope -> {
-            var payload = GameEventPayloads.read(
-                    objectMapper, message.getPayload(), ActivistDeclarationRecordedPayload.class);
-            // Handled in this same consumer group, not a standalone one: a lagging separate group could
-            // let this era's Round 1 ActionRoundClosed replay run before the declaration is durably
-            // buffered. The declaration is the declarer's Round 1 special action, so a Round 1 NULLIFY
-            // naming them cancels it like any other action.
-            if (payload.mode() == ActivistDeclarationMode.RALLY || payload.mode() == ActivistDeclarationMode.MOMENTUM) {
-                buffer.save(payload.gameId(), payload.eraNumber(), 1, toBufferedAction(payload, envelope));
-            }
-        });
         ingestion.accept(message, ERA_ENDED_SPEC).ifPresent(envelope -> {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), EraEndedPayload.class);
             // Runs in this same consumer group so it can never overtake the round replay that created this
@@ -232,95 +145,6 @@ class RoundResolutionGameEventHandler {
         });
     }
 
-    /**
-     * Rejects a payload missing the identity coordinates every downstream use requires, or carrying a
-     * non-positive era/round number the contract's own {@code required} list does not bound. A malformed
-     * payload fails loud here — routed to the dead-letter topic — instead of persisting or publishing under a
-     * null game/player or an out-of-range era/round.
-     */
-    private void acceptMode(Message<Object> message) {
-        ingestion.accept(message, MODE_SELECTED_SPEC).ifPresent(envelope -> {
-            var mode = GameEventPayloads.read(
-                    objectMapper, message.getPayload(), GeneratedChannelContract.RoundActionModeSelectedPayload.class);
-            if (!mode.gameId().equals(envelope.gameId())) {
-                throw new IllegalArgumentException("Action mode game mismatch");
-            }
-            if (mode.actionMode() == GeneratedChannelContract.ActionMode.TWO_SLOT) {
-                replayRoundActions.selectTwoSlot(mode.gameId());
-            }
-        });
-    }
-
-    private static void requireEnvelope(SpecialActionPlayedPayload payload) {
-        Objects.requireNonNull(payload.gameId(), "gameId");
-        Objects.requireNonNull(payload.playerId(), "playerId");
-        Objects.requireNonNull(payload.specialAction(), "specialAction");
-        if (payload.eraNumber() < 1) {
-            throw new IllegalArgumentException("eraNumber must be positive, was " + payload.eraNumber());
-        }
-        if (payload.roundNumber() < 1) {
-            throw new IllegalArgumentException("roundNumber must be positive, was " + payload.roundNumber());
-        }
-    }
-
-    private static BufferedAction toBufferedAction(
-            CardPlayedPayload payload, CardGrade grade, GameEventEnvelope envelope) {
-        return new BufferedAction(
-                ActionKind.CARD_PLAYED,
-                payload.cardType().name(),
-                null,
-                payload.playerId(),
-                payload.cardInstanceId(),
-                payload.targetEventId(),
-                payload.targetEventIds(),
-                payload.sourceOutcomeId(),
-                payload.targetOutcomeId(),
-                payload.targetPlayerId(),
-                payload.targetPlayerIds(),
-                grade,
-                envelope.eventId());
-    }
-
-    private static BufferedAction toBufferedAction(SpecialActionPlayedPayload payload, GameEventEnvelope envelope) {
-        return new BufferedAction(
-                ActionKind.SPECIAL_ACTION_PLAYED,
-                null,
-                payload.specialAction().name(),
-                payload.playerId(),
-                null,
-                payload.targetEventId(),
-                null,
-                null,
-                payload.targetOutcomeId(),
-                payload.targetPlayerId(),
-                null,
-                null,
-                envelope.eventId());
-    }
-
-    private static BufferedAction toBufferedAction(
-            ActivistDeclarationRecordedPayload payload, GameEventEnvelope envelope) {
-        return new BufferedAction(
-                ActionKind.SPECIAL_ACTION_PLAYED,
-                null,
-                payload.mode().name(),
-                payload.playerId(),
-                null,
-                payload.targetEventId(),
-                null,
-                null,
-                payload.targetOutcomeId(),
-                null,
-                null,
-                null,
-                envelope.eventId());
-    }
-
-    /**
-     * Maps the wire {@code CardGrade} (which normalizes any unrecognized value to {@code UNKNOWN}, never fails
-     * deserialization) to this service's domain {@link CardGrade} — {@code null} for {@code UNKNOWN} or a missing
-     * grade, treated by callers exactly like an unknown {@code cardType}/{@code specialAction}: not buffered.
-     */
     private static CardGrade toGrade(GeneratedChannelContract.CardGrade wireGrade) {
         if (wireGrade == null) {
             return null;

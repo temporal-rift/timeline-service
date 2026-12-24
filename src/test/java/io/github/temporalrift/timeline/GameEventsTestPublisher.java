@@ -24,6 +24,34 @@ class GameEventsTestPublisher {
 
     private final KafkaTemplate<Object, Object> kafkaTemplate;
 
+    private record Round(UUID game, int era, int number) {}
+
+    private final Map<Round, Map<UUID, Map<String, Object>>> plans = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void slot(Round round, UUID player, String kind, Map<String, Object> value) {
+        var actors = plans.computeIfAbsent(round, ignored -> new java.util.LinkedHashMap<>());
+        var plan = actors.computeIfAbsent(player, id -> new HashMap<>(Map.of("playerId", id)));
+        if (plan.putIfAbsent(kind, value) != null) {
+            throw new IllegalStateException("Duplicate test slot");
+        }
+    }
+
+    void scan(UUID game, int era, int round, UUID player, List<UUID> events, String grade) {
+        slot(
+                new Round(game, era, round),
+                player,
+                "card",
+                Map.of(
+                        "cardInstanceId",
+                        UUID.randomUUID(),
+                        "cardType",
+                        "SCAN",
+                        "grade",
+                        grade,
+                        "targetEventIds",
+                        events));
+    }
+
     GameEventsTestPublisher(KafkaTemplate<Object, Object> kafkaTemplate) {
         this.kafkaTemplate = kafkaTemplate;
     }
@@ -117,29 +145,18 @@ class GameEventsTestPublisher {
             UUID targetEventId,
             String specialAction,
             UUID targetOutcomeId) {
-        var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", roundNumber);
-        payload.put("playerId", UUID.randomUUID());
-        payload.put("faction", factionFor(specialAction));
-        payload.put("specialAction", specialAction);
-        payload.put("targetEventId", targetEventId);
-        payload.put("targetOutcomeId", targetOutcomeId);
-        payload.put("targetPlayerId", null);
-        publish(gameId, "SpecialActionPlayed", payload);
+        special(gameId, eraNumber, roundNumber, UUID.randomUUID(), specialAction, targetEventId, targetOutcomeId);
     }
 
-    /** The faction each special action belongs to. */
-    private static String factionFor(String specialAction) {
-        return switch (specialAction) {
-            case "ANNIHILATE", "CORRUPT", "CASCADE" -> "ERASERS";
-            case "SEAL", "FORESIGHT", "FULFILLMENT" -> "PROPHETS";
-            case "MIMIC", "REWRITE", "OBSCURE" -> "REVISIONISTS";
-            case "THREAD", "TAPESTRY", "REWEAVE" -> "WEAVERS";
-            case "RALLY", "EXPOSE", "MOMENTUM" -> "ACTIVISTS";
-            default -> throw new IllegalArgumentException("Unknown special action: " + specialAction);
-        };
+    void special(UUID game, int era, int round, UUID player, String kind, UUID event, UUID outcome) {
+        var special = new HashMap<String, Object>();
+        special.put("specialAction", kind);
+        special.put("targetEventId", event);
+        special.put("targetOutcomeId", outcome);
+        if ("FORESIGHT".equals(kind)) {
+            special.put("foresightMode", "WRITE");
+        }
+        slot(new Round(game, era, round), player, "special", special);
     }
 
     void cardPlayed(
@@ -174,17 +191,13 @@ class GameEventsTestPublisher {
             UUID sourceOutcomeId,
             UUID targetOutcomeId) {
         var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", roundNumber);
-        payload.put("playerId", UUID.randomUUID());
         payload.put("cardInstanceId", UUID.randomUUID());
         payload.put("cardType", cardType);
         payload.put("grade", grade);
         payload.put("targetEventId", targetEventId);
         payload.put("sourceOutcomeId", sourceOutcomeId);
         payload.put("targetOutcomeId", targetOutcomeId);
-        publish(gameId, "CardPlayed", payload);
+        slot(new Round(gameId, eraNumber, roundNumber), UUID.randomUUID(), "card", payload);
     }
 
     UUID paradoxResolutionCardPlayed(
@@ -215,13 +228,36 @@ class GameEventsTestPublisher {
         return eventId;
     }
 
-    /**
-     * the round-action ordering design: {@code CardPlayed}/{@code SpecialActionPlayed} are
-     * buffered, not applied immediately — a round's effects only take place once its {@code ActionRoundClosed}
-     * triggers the priority-ordered replay.
-     */
     UUID actionRoundClosed(UUID gameId, int eraNumber, int roundNumber) {
-        var eventId = UUID.randomUUID();
+        return actionRoundClosed(gameId, eraNumber, roundNumber, UUID.randomUUID());
+    }
+
+    UUID actionRoundClosed(UUID gameId, int eraNumber, int roundNumber, UUID eventId) {
+        publish(gameId, "RoundResolutionRequested", freeze(gameId, eraNumber, roundNumber));
+        return closeOnly(gameId, eraNumber, roundNumber, eventId);
+    }
+
+    Map<String, Object> freeze(UUID gameId, int eraNumber, int roundNumber) {
+        var actors = plans.remove(new Round(gameId, eraNumber, roundNumber));
+        var slots = actors == null
+                ? List.of(Map.of("playerId", new UUID(gameId.getMostSignificantBits(), 1)))
+                : List.copyOf(actors.values());
+        return Map.of(
+                "gameId",
+                gameId,
+                "eraNumber",
+                eraNumber,
+                "roundNumber",
+                roundNumber,
+                "actionMode",
+                "TWO_SLOT",
+                "plans",
+                slots,
+                "cancelledSlots",
+                List.of());
+    }
+
+    UUID closeOnly(UUID gameId, int eraNumber, int roundNumber, UUID eventId) {
         publish(
                 gameId,
                 "ActionRoundClosed",
@@ -254,7 +290,9 @@ class GameEventsTestPublisher {
 
     void publish(UUID gameId, String eventType, Object payload, UUID eventId) {
         Message<Object> message = MessageBuilder.withPayload(payload)
-                .setHeader(KafkaHeaders.TOPIC, GAME_EVENTS_TOPIC)
+                .setHeader(
+                        KafkaHeaders.TOPIC,
+                        "RoundResolutionRequested".equals(eventType) ? "game.round-resolution" : GAME_EVENTS_TOPIC)
                 .setHeader(KafkaHeaders.KEY, gameId.toString())
                 .setHeader("eventId", eventId.toString())
                 .setHeader("aggregateId", gameId.toString())

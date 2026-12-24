@@ -5,7 +5,6 @@ import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -36,6 +35,9 @@ class ScanProbabilityRevealsIT {
 
     @Autowired
     KafkaTemplate<Object, Object> kafkaTemplate;
+
+    @Autowired
+    GameEventsTestPublisher rounds;
 
     @Autowired
     TimelineEventsTestCollector collector;
@@ -128,7 +130,7 @@ class ScanProbabilityRevealsIT {
                         .isZero());
 
         // A further round close in the same era must not resurrect a reveal for the now-cleaned-up entitlement.
-        publishActionRoundClosed(gameId, eraNumber, 4);
+        publishActionRoundClosed(gameId, eraNumber, 3);
         await().pollDelay(Duration.ofSeconds(5))
                 .atMost(Duration.ofSeconds(10))
                 .untilAsserted(() -> assertThat(collector.messagesFor(gameId).stream()
@@ -323,16 +325,8 @@ class ScanProbabilityRevealsIT {
 
     private void publishScanCardPlayed(
             UUID gameId, int eraNumber, int roundNumber, UUID playerId, List<UUID> targetEventIds) {
-        var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", roundNumber);
-        payload.put("playerId", playerId);
-        payload.put("cardInstanceId", UUID.randomUUID());
-        payload.put("cardType", "SCAN");
-        payload.put("grade", targetEventIds.size() == 1 ? "I" : targetEventIds.size() == 2 ? "II" : "III");
-        payload.put("targetEventIds", targetEventIds);
-        publish(gameId, "CardPlayed", payload);
+        var grade = targetEventIds.size() == 1 ? "I" : targetEventIds.size() == 2 ? "II" : "III";
+        rounds.scan(gameId, eraNumber, roundNumber, playerId, targetEventIds, grade);
     }
 
     private void publishActionRoundClosed(UUID gameId, int eraNumber, int roundNumber) {
@@ -340,21 +334,7 @@ class ScanProbabilityRevealsIT {
     }
 
     private void publishActionRoundClosed(UUID gameId, int eraNumber, int roundNumber, UUID eventId) {
-        publish(
-                gameId,
-                "ActionRoundClosed",
-                Map.of(
-                        "gameId",
-                        gameId,
-                        "eraNumber",
-                        eraNumber,
-                        "roundNumber",
-                        roundNumber,
-                        "closedReason",
-                        "ALL_SUBMITTED",
-                        "totalActions",
-                        1),
-                eventId);
+        rounds.actionRoundClosed(gameId, eraNumber, roundNumber, eventId);
     }
 
     private void publishEraEnded(UUID gameId, int eraNumber) {

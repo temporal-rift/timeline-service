@@ -11,36 +11,23 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 @Component
 @Profile("in-memory")
 class InMemoryRoundHandoffAdapter implements RoundHandoffPort {
-    private final Table<UUID, GameState> modes;
+    private final Table<UUID, Integer> retirements;
     private final Table<Coordinate, Handoff> rounds;
 
     InMemoryRoundHandoffAdapter(InMemoryDatabase database) {
-        modes = database.table("round_game_state");
+        retirements = database.table("round_game_state");
         rounds = database.table("round_handoff");
     }
 
-    @Override
-    public void selectTwoSlot(UUID gameId) {
-        var current = lockGame(gameId);
-        modes.put(gameId, new GameState(true, current.retiredThrough()));
-    }
-
-    private record GameState(boolean twoSlot, int retiredThrough) {}
-
-    private GameState lockGame(UUID gameId) {
-        modes.insertIfAbsent(gameId, new GameState(false, 0));
-        return modes.findForUpdate(gameId).orElseThrow();
-    }
-
-    @Override
-    public boolean isTwoSlot(UUID gameId) {
-        return modes.find(gameId).map(GameState::twoSlot).orElse(false);
+    private int lockGame(UUID gameId) {
+        retirements.insertIfAbsent(gameId, 0);
+        return retirements.findForUpdate(gameId).orElseThrow();
     }
 
     @Override
     public void retireThrough(UUID gameId, int eraNumber) {
         var current = lockGame(gameId);
-        modes.put(gameId, new GameState(current.twoSlot(), Math.max(current.retiredThrough(), eraNumber)));
+        retirements.put(gameId, Math.max(current, eraNumber));
         rounds.entries(row -> true).stream()
                 .map(Entry::getKey)
                 .filter(key -> key.gameId().equals(gameId) && key.eraNumber() <= eraNumber)
@@ -49,7 +36,7 @@ class InMemoryRoundHandoffAdapter implements RoundHandoffPort {
 
     @Override
     public Handoff lock(Coordinate coordinate) {
-        if (coordinate.eraNumber() <= lockGame(coordinate.gameId()).retiredThrough()) {
+        if (coordinate.eraNumber() <= lockGame(coordinate.gameId())) {
             return Handoff.RETIRED;
         }
         return rounds.findForUpdate(coordinate).orElse(Handoff.EMPTY);

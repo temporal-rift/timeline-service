@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -215,19 +214,7 @@ class WeaverChainConflictIT {
 
     private void weaverSpecial(
             UUID gameId, int era, int round, UUID weaver, String specialAction, UUID eventId, UUID outcomeId) {
-        var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", era);
-        payload.put("roundNumber", round);
-        payload.put("playerId", weaver);
-        payload.put("faction", "WEAVERS");
-        payload.put("specialAction", specialAction);
-        payload.put("sourceEventId", null);
-        payload.put("sourceOutcomeId", null);
-        payload.put("targetEventId", eventId);
-        payload.put("targetOutcomeId", outcomeId);
-        payload.put("targetPlayerId", null);
-        publisher.publish(gameId, "SpecialActionPlayed", payload);
+        publisher.special(gameId, era, round, weaver, specialAction, eventId, outcomeId);
     }
 
     private void awaitParadox(UUID gameId, String type) {

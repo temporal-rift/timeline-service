@@ -35,7 +35,6 @@ import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation;
 import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation.Reason;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
-import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
 import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
@@ -58,13 +57,11 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.W
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityBandRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
-import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ActionKind;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.BufferedAction;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
@@ -74,13 +71,11 @@ import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.ThreadStatus;
 
 /**
- * Replays one round's buffered actions in strict priority-tier order: {@code NULLIFY -> (Round 1) MOMENTUM -> SEAL ->
+ * Replays one frozen plan set in strict priority-tier order: {@code (Round 1) MOMENTUM -> SEAL ->
  * TAPESTRY -> FORESIGHT writing -> ANNIHILATE -> CASCADE -> REWEAVE -> THREAD -> CORRUPT -> MIMIC -> AMPLIFY ->
  * remaining cards}, all in
  * one in-process pass. The remaining cards, MIMIC copies, and accepted THREAD shifts resolve simultaneously per
- * event, so no result depends on submission timestamp. Every player-targeted
- * correlation ({@code NULLIFY}, {@code AMPLIFY}, {@code REDIRECT}, and {@code CORRUPT}) is resolved once up front from
- * the complete round buffer.
+ * event. Game supplies the authoritative cancellation mask with the private plans.
  */
 @Service
 class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
@@ -142,11 +137,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
      */
     private static final Set<String> DIRECT_TRANSFER_TYPES = Set.of(CARD_TYPE_PUSH, CARD_TYPE_SWING);
 
-    private final RoundActionBufferPort buffer;
     private static final int FINAL_ROUND = 3;
     private final ResolveEraUseCase resolveEra;
     private final RoundHandoffPort handoffs;
-    private final ProcessedEventPort processedEvents;
     private final FutureEventRepository futureEvents;
     private final FutureEventEraIndexPort eraIndex;
     private final ScanEntitlementPort scanEntitlements;
@@ -160,10 +153,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private final Clock clock;
 
     ReplayRoundActionsCommandHandler(
-            RoundActionBufferPort buffer,
             RoundHandoffPort handoffs,
             ResolveEraUseCase resolveEra,
-            ProcessedEventPort processedEvents,
             FutureEventRepository futureEvents,
             FutureEventEraIndexPort eraIndex,
             ScanEntitlementPort scanEntitlements,
@@ -175,10 +166,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             TimelineEventPublisher publisher,
             WeaverChainSagaUseCase weaverChainSaga,
             Clock clock) {
-        this.buffer = buffer;
         this.handoffs = handoffs;
         this.resolveEra = resolveEra;
-        this.processedEvents = processedEvents;
         this.futureEvents = futureEvents;
         this.eraIndex = eraIndex;
         this.scanEntitlements = scanEntitlements;
@@ -200,12 +189,6 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     @Override
     @Transactional
-    public void selectTwoSlot(UUID gameId) {
-        handoffs.selectTwoSlot(gameId);
-    }
-
-    @Override
-    @Transactional
     public void receive(Coordinate coordinate, FrozenRound input) {
         advance(coordinate, state -> state.receive(input));
     }
@@ -213,11 +196,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     @Override
     @Transactional
     public void requestResolution(UUID gameId, int eraNumber) {
-        if (handoffs.isTwoSlot(gameId) || eraIndex.objectiveEras(gameId) > 0) {
-            advance(new Coordinate(gameId, eraNumber, FINAL_ROUND), Handoff::requestResolution);
-        } else {
-            advanceSingleSlot(new Coordinate(gameId, eraNumber, FINAL_ROUND), Handoff::requestResolution);
-        }
+        advance(new Coordinate(gameId, eraNumber, FINAL_ROUND), Handoff::requestResolution);
     }
 
     private void advance(Coordinate coordinate, UnaryOperator<Handoff> transition) {
@@ -226,21 +205,23 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         if (next.equals(current)) {
             return;
         }
-        int maxEras = next.ready() ? eraIndex.objectiveEras(coordinate.gameId()) : 0;
+        if (!next.ready()) {
+            finishRound(coordinate, next, 0);
+            return;
+        }
+        int maxEras = eraIndex.objectiveEras(coordinate.gameId());
         if (maxEras > 0) {
             requireObjectiveRound(coordinate, next.input(), maxEras);
-            if (coordinate.roundNumber() > 1
-                    && !handoffs.lock(new Coordinate(
-                                    coordinate.gameId(), coordinate.eraNumber(), coordinate.roundNumber() - 1))
-                            .settled()) {
-                handoffs.save(coordinate, next);
-                return;
-            }
         }
-        finishRound(coordinate, next, maxEras > 0 ? ReplayMode.OBJECTIVE : ReplayMode.TWO_SLOT);
-        if (maxEras > 0) {
-            drainReadyRounds(coordinate, maxEras);
+        if (coordinate.roundNumber() > 1
+                && !handoffs.lock(new Coordinate(
+                                coordinate.gameId(), coordinate.eraNumber(), coordinate.roundNumber() - 1))
+                        .settled()) {
+            handoffs.save(coordinate, next);
+            return;
         }
+        finishRound(coordinate, next, maxEras);
+        drainReadyRounds(coordinate, maxEras);
     }
 
     /** The game lock covers all rounds. A restricted delivery can lag several public closes. */
@@ -251,15 +232,21 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             if (!pending.ready()) {
                 return;
             }
-            requireObjectiveRound(key, pending.input(), maxEras);
-            finishRound(key, pending, ReplayMode.OBJECTIVE);
+            finishRound(key, pending, maxEras);
         }
     }
 
-    private void finishRound(Coordinate coordinate, Handoff next, ReplayMode mode) {
+    private void finishRound(Coordinate coordinate, Handoff next, int maxEras) {
         if (next.ready()) {
             var gameId = coordinate.gameId();
-            settle(gameId, coordinate.eraNumber(), coordinate.roundNumber(), next.input(), mode);
+            settle(
+                    gameId,
+                    coordinate.eraNumber(),
+                    coordinate.roundNumber(),
+                    next.input(),
+                    maxEras > 0 ? ReplayMode.OBJECTIVE : ReplayMode.TWO_SLOT);
+            next = next.finish();
+            handoffs.save(coordinate, next);
             publisher.publish(TimelineEventEnvelope.create(
                     gameId,
                     ERA_AGGREGATE_TYPE,
@@ -267,9 +254,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                     TimelineEventEnvelope.SCHEMA_VERSION_V1,
                     new RoundResolutionSettled(gameId, coordinate.eraNumber(), coordinate.roundNumber()),
                     clock));
-            next = next.finish();
+        } else {
+            handoffs.save(coordinate, next);
         }
-        handoffs.save(coordinate, next);
         // Either arrival can complete the pair. Both transitions hold the same round lock.
         if (next.settled() && next.resolutionRequested()) {
             resolveEra.resolve(coordinate.gameId(), coordinate.eraNumber());
@@ -279,57 +266,10 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     @Override
     @Transactional
     public void replay(UUID gameId, int eraNumber, int roundNumber) {
-        if (handoffs.isTwoSlot(gameId) || eraIndex.objectiveEras(gameId) > 0) {
-            advance(new Coordinate(gameId, eraNumber, roundNumber), Handoff::close);
-            return;
-        }
-        advanceSingleSlot(new Coordinate(gameId, eraNumber, roundNumber), Handoff::close);
-    }
-
-    /** The game lock protects the entire drain, including a request that arrived before any close. */
-    private void advanceSingleSlot(Coordinate key, UnaryOperator<Handoff> transition) {
-        var current = handoffs.lock(key);
-        var next = transition.apply(current);
-        if (next.equals(current)) {
-            return;
-        }
-        handoffs.save(key, next);
-        for (int round = 1; round <= FINAL_ROUND; round++) {
-            var coordinate = new Coordinate(key.gameId(), key.eraNumber(), round);
-            var state = round == key.roundNumber() ? next : handoffs.lock(coordinate);
-            if (!state.closed()) {
-                return;
-            }
-            if (!state.settled()) {
-                replaySingleSlot(coordinate);
-                handoffs.save(coordinate, state.finish());
-            }
-            if (round == FINAL_ROUND && state.resolutionRequested()) {
-                resolveEra.resolve(key.gameId(), key.eraNumber());
-            }
-        }
-    }
-
-    private void replaySingleSlot(Coordinate coordinate) {
-        if (!processedEvents.claim(coordinate.replayId(), Coordinate.REPLAY_CONSUMER)) {
-            return;
-        }
-        var gameId = coordinate.gameId();
-        int eraNumber = coordinate.eraNumber();
-        int roundNumber = coordinate.roundNumber();
-        var actions = buffer.findByRound(gameId, eraNumber, roundNumber).stream()
-                .sorted(SIMULTANEOUS_ORDER)
-                .toList();
-        settle(
-                gameId,
-                eraNumber,
-                roundNumber,
-                new FrozenRound(actions, computeNullifyCancellations(actions, indexActionsByPlayer(actions))),
-                ReplayMode.SINGLE_SLOT);
+        advance(new Coordinate(gameId, eraNumber, roundNumber), Handoff::close);
     }
 
     private enum ReplayMode {
-        SINGLE_SLOT,
         TWO_SLOT,
         OBJECTIVE
     }
@@ -402,7 +342,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             events.saveContributions(gameId, eraNumber);
         }
         // Every round close republishes current state for entitlements earned in an earlier round, including a
-        // round with no buffered actions at all.
+        // round where every player passed.
         publishScanReveals(gameId, eraNumber, roundNumber, events);
         if (roundNumber == 2) {
             publishBandedProbability(gameId, eraNumber, events);
@@ -492,12 +432,9 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 submitted.stream().collect(Collectors.toMap(BufferedAction::envelopeEventId, Function.identity()));
         var cancelled = input.cancelled();
         var sorted = excludeStalledTargets(submitted, cancelled, events);
-        var eligibleActionByPlayer = indexActionsByPlayer(
-                mode == ReplayMode.SINGLE_SLOT
-                        ? sorted
-                        : sorted.stream()
-                                .filter(action -> action.kind() == ActionKind.CARD_PLAYED)
-                                .toList());
+        var eligibleActionByPlayer = indexActionsByPlayer(sorted.stream()
+                .filter(action -> action.kind() == ActionKind.CARD_PLAYED)
+                .toList());
 
         var acceptedThreads = resolveBeforeShifts(
                 new Coordinate(gameId, eraNumber, roundNumber), submitted, sorted, cancelled, events);
@@ -508,8 +445,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         var corruptTargets = resolveCorruptTargets(sorted, cancelled);
         var amplifyMultipliers = resolveAmplifyMultipliers(sorted, eligibleActionByPlayer, cancelled);
         var redirectedActions = resolveRedirectedActions(sorted, eligibleActionByPlayer, cancelled);
-        // Defensive, not just relying on the producer-side invariant that RALLY is only ever buffered into
-        // round 1 — even if a RALLY entry somehow reached another round's buffer, it would not be consulted.
+        // A Rally applies only during the first round.
         var rallies = new Rallies(roundNumber == 1 ? resolveRallies(sorted, cancelled) : List.of(), mode);
 
         var effectsByEvent = new LinkedHashMap<UUID, List<RoundEffect>>();
@@ -559,7 +495,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
                 gameId, eraNumber, roundNumber, byEnvelopeId, corruptTargets, tookEffectEnvelopeIds);
         publishMimicResults(gameId, eraNumber, roundNumber, mimics, tookEffectEnvelopeIds);
 
-        validateSums(gameId, eraNumber, events);
+        validateSums(events);
 
         resolveScanEntitlements(gameId, eraNumber, sorted, cancelled, events);
     }
@@ -616,7 +552,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     /**
      * Republishes every active SCAN entitlement's current exact outcome state, addressed only to its player.
-     * Runs at every round close, including one with no buffered actions, so a live entitlement from an earlier
+     * Runs even when every player passed, so an entitlement from an earlier
      * round keeps revealing. An entitlement whose event has since stalled or resolved is silently skipped rather
      * than deleted — {@code EraEnded}/{@code GameEnded} own cleanup.
      */
@@ -685,23 +621,6 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             byPlayerId.putIfAbsent(action.playerId(), action);
         }
         return byPlayerId;
-    }
-
-    /** Every NULLIFY contributes all named targets simultaneously, including mutually-targeting NULLIFY cards. */
-    private static Set<UUID> computeNullifyCancellations(
-            List<BufferedAction> sorted, Map<UUID, BufferedAction> byPlayerId) {
-        var cancelled = new LinkedHashSet<UUID>();
-        for (var nullify : sorted) {
-            if (isCardType(nullify, "NULLIFY")) {
-                for (var targetPlayerId : nullify.targetPlayerIds()) {
-                    var target = byPlayerId.get(targetPlayerId);
-                    if (target != null) {
-                        cancelled.add(target.envelopeEventId());
-                    }
-                }
-            }
-        }
-        return cancelled;
     }
 
     private static void applyTier(
@@ -816,9 +735,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     }
 
     /**
-     * Applies the still-live ANNIHILATEs, judging each event's together, then notifies the Weaver chain saga so any
-     * chain link on the removed outcome is invalidated (or TAPESTRY-consumed). Runs here — not at
-     * SpecialActionPlayed consumption — so a NULLIFY-cancelled ANNIHILATE never invalidates a chain.
+     * Resolves all live ANNIHILATEs together per event. Cancelled slots cannot invalidate a chain.
      * An ANNIHILATE whose weight the remaining eligible outcomes cannot hold within the probability bounds is
      * rejected privately instead: no fact is appended, the Weaver saga is not notified, and the actor spends
      * nothing. Re-naming an already-annihilated outcome stays a silent no-op.
@@ -1235,9 +1152,8 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         boolean boosts(BufferedAction actor, UUID outcome) {
             return declarations.stream()
                     .anyMatch(rally -> Objects.equals(rally.targetOutcomeId(), outcome)
-                            && (mode == ReplayMode.SINGLE_SLOT
-                                    || (!rally.playerId().equals(actor.playerId())
-                                            && Objects.equals(rally.targetEventId(), actor.targetEventId()))));
+                            && !rally.playerId().equals(actor.playerId())
+                            && Objects.equals(rally.targetEventId(), actor.targetEventId()));
         }
     }
 
@@ -1496,23 +1412,14 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         });
     }
 
-    private void validateSums(UUID gameId, int eraNumber, ReplayEvents events) {
+    private static void validateSums(ReplayEvents events) {
         for (var eventId : events.shifted) {
             var futureEvent = events.get(eventId);
             int sum = futureEvent.outcomes().stream()
                     .mapToInt(Outcome::probability)
                     .sum();
             if (sum != 100) {
-                if (events.mode != ReplayMode.SINGLE_SLOT) {
-                    throw new IllegalStateException("Invalid probability total during frozen round settlement");
-                }
-                publisher.publish(TimelineEventEnvelope.create(
-                        eventId,
-                        FUTURE_EVENT_AGGREGATE_TYPE,
-                        gameId,
-                        TimelineEventEnvelope.SCHEMA_VERSION_V1,
-                        new ResolutionFailed(gameId, eraNumber, eventId, "PROBABILITY_SUM_INVALID"),
-                        clock));
+                throw new IllegalStateException("Invalid probability total during frozen round settlement");
             }
         }
     }
@@ -1854,9 +1761,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         }
 
         private void trackEarlyShift(UUID eventId) {
-            if (mode != ReplayMode.SINGLE_SLOT) {
-                shifted.add(eventId);
-            }
+            shifted.add(eventId);
         }
 
         private FutureEvent get(UUID eventId) {

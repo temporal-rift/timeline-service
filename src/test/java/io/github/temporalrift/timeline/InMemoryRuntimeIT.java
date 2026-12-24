@@ -33,7 +33,7 @@ class InMemoryRuntimeIT {
     private final List<Map<String, Object>> published = new CopyOnWriteArrayList<>();
 
     @Test
-    void retirementBeforeSelectionSurvivesLateRequestsWithoutEnablingTwoSlot() {
+    void retirementSurvivesLateRequests() {
         try (var host = InMemoryTimelineHost.start(published::add).configureExecution()) {
             var handoffs = host.bean(RoundHandoffPort.class);
             var game = UUID.randomUUID();
@@ -41,9 +41,6 @@ class InMemoryRuntimeIT {
             handoffs.retireThrough(game, 1);
             assertThat(handoffs.lock(new Coordinate(game, 2, 1))).isEqualTo(Handoff.RETIRED);
             assertThat(handoffs.lock(new Coordinate(game, 3, 1))).isEqualTo(Handoff.EMPTY);
-            assertThat(handoffs.isTwoSlot(game)).isFalse();
-            handoffs.selectTwoSlot(game);
-            assertThat(handoffs.isTwoSlot(game)).isTrue();
             assertThat(handoffs.lock(new Coordinate(game, 1, 1))).isEqualTo(Handoff.RETIRED);
             handoffs.retireThrough(game, Integer.MAX_VALUE);
             assertThat(handoffs.lock(new Coordinate(game, 3, 1))).isEqualTo(Handoff.RETIRED);
@@ -138,9 +135,13 @@ class InMemoryRuntimeIT {
 
     private void deliverEra(InMemoryTimelineHost host, UUID gameId) {
         var delivery = host.delivery();
-        delivery.accept(GameEventRecords.eraStarted(gameId, UUID.randomUUID(), 1, List.of(UUID.randomUUID())));
+        var player = UUID.randomUUID();
+        delivery.accept(GameEventRecords.eraStarted(gameId, UUID.randomUUID(), 1, List.of(player)));
         delivery.accept(GameEventRecords.twoOutcomeEventDrawn(
                 gameId, UUID.randomUUID(), 1, UUID.randomUUID(), UUID.randomUUID(), 70, UUID.randomUUID(), 30));
+        for (int round = 1; round <= 3; round++) {
+            delivery.accept(request(gameId, player, round));
+        }
         delivery.accept(GameEventRecords.resolutionStarted(gameId, resolutionEventId(gameId), 1));
         delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 3));
         delivery.accept(GameEventRecords.actionRoundClosed(gameId, UUID.randomUUID(), 1, 2));

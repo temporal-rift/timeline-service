@@ -19,6 +19,9 @@ import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
 
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+
 /**
  * End-to-end proof of the MVP2 walking skeleton: publishes real-shaped {@code EraStarted} /
  * {@code EventsDrawn} / {@code ResolutionStarted} messages (not the
@@ -43,6 +46,9 @@ class ResolutionWalkingSkeletonIT {
 
     @Autowired
     JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    RoundHandoffPort handoffs;
 
     @BeforeEach
     void clearCollector() {
@@ -623,12 +629,7 @@ class ResolutionWalkingSkeletonIT {
                 .isEqualTo(60);
     }
 
-    @Test
-    void earlyResolutionWaitsForFinalRound() {
-        var game = UUID.randomUUID();
-        var event = UUID.randomUUID();
-        var y = UUID.randomUUID();
-        var player = UUID.randomUUID();
+    private void openObjectiveGame(UUID game, UUID player, UUID event, UUID y) {
         publish(
                 game,
                 "GameStarted",
@@ -648,6 +649,79 @@ class ResolutionWalkingSkeletonIT {
         publish(game, "RoundActionModeSelected", Map.of("gameId", game, "actionMode", "TWO_SLOT"));
         publishEraStarted(game, 1);
         publishEventsDrawnThreeOutcomes(game, 1, event, y, 40, UUID.randomUUID(), 30, UUID.randomUUID(), 30);
+    }
+
+    @Test
+    void timeoutWaitsForFrozenDeclarationAndAcknowledgesOnlyOnce() {
+        var game = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        openObjectiveGame(game, player, event, y);
+        var key = new Coordinate(game, 1, 1);
+        var timeout = Map.of(
+                "gameId", game, "eraNumber", 1, "roundNumber", 1, "closedReason", "TIMER_EXPIRED", "totalActions", 1);
+        publish(game, "ActionRoundClosed", timeout);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(handoffs.lock(key)).isEqualTo(RoundHandoffPort.Handoff.EMPTY.close()));
+        assertThat(settlementCount(game)).isZero();
+
+        var declaration = Map.of("mode", "MOMENTUM", "targetEventId", event, "targetOutcomeId", y);
+        var plan = Map.of(
+                "gameId",
+                game,
+                "eraNumber",
+                1,
+                "roundNumber",
+                1,
+                "actionMode",
+                "TWO_SLOT",
+                "plans",
+                List.of(Map.of("playerId", player, "declaration", declaration)),
+                "cancelledSlots",
+                List.of());
+        publish(game, "RoundResolutionRequested", plan);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(settlementCount(game)).isOne());
+        var settled = handoffs.lock(key);
+        assertThat(settled.settled()).isTrue();
+        assertThat(settled.input().actions()).singleElement().satisfies(action -> {
+            assertThat(action.specialAction()).isEqualTo("MOMENTUM");
+            assertThat(action.playerId()).isEqualTo(player);
+            assertThat(action.targetEventId()).isEqualTo(event);
+            assertThat(action.targetOutcomeId()).isEqualTo(y);
+        });
+
+        var duplicateClose = UUID.randomUUID();
+        var duplicatePlan = UUID.randomUUID();
+        publish(game, "ActionRoundClosed", timeout, duplicateClose);
+        publish(game, "RoundResolutionRequested", plan, duplicatePlan);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(jdbcTemplate.queryForObject(
+                                "SELECT count(DISTINCT event_id) FROM processed_events WHERE event_id IN (?, ?)",
+                                Integer.class,
+                                duplicateClose,
+                                duplicatePlan))
+                        .isEqualTo(2));
+        assertThat(handoffs.lock(key)).isEqualTo(settled);
+        assertThat(settlementCount(game)).isOne();
+    }
+
+    private int settlementCount(UUID game) {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM outbox_record WHERE record_key=?"
+                        + " AND payload::jsonb->'headers'->>'eventType' = 'RoundResolutionSettled'",
+                Integer.class,
+                game.toString());
+    }
+
+    @Test
+    void earlyResolutionWaitsForFinalRound() {
+        var game = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var y = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        openObjectiveGame(game, player, event, y);
         for (int round = 1; round <= 2; round++) {
             publish(
                     game,

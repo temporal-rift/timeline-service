@@ -24,7 +24,6 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,7 +58,7 @@ import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation.Reason;
 import io.github.temporalrift.timeline.domain.event.OutcomeAnnihilated;
 import io.github.temporalrift.timeline.domain.event.OutcomeWritten;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateRevealed;
-import io.github.temporalrift.timeline.domain.event.ResolutionFailed;
+import io.github.temporalrift.timeline.domain.event.RoundResolutionSettled;
 import io.github.temporalrift.timeline.domain.event.SpecialRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Link;
@@ -81,16 +80,15 @@ import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.W
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityBandRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
-import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ActionKind;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.BufferedAction;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Reservation;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.SlotTarget;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort.ScanEntitlement;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
@@ -102,14 +100,13 @@ import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Thre
 
 @ExtendWith(MockitoExtension.class)
 class ReplayRoundActionsCommandHandlerTest {
+    private static final Handoff SETTLED =
+            Handoff.EMPTY.close().receive(new FrozenRound(List.of(), Set.of())).finish();
 
     private static final UUID GAME_ID = UUID.randomUUID();
     private static final int ERA_NUMBER = 1;
     private static final int ROUND_NUMBER = 1;
     private static final Instant BASE_TIME = Instant.parse("2026-08-09T00:00:00Z");
-
-    @Mock
-    RoundActionBufferPort buffer;
 
     @Mock
     FutureEventRepository futureEvents;
@@ -150,18 +147,20 @@ class ReplayRoundActionsCommandHandlerTest {
     ResolveEraUseCase resolveEra;
 
     private ReplayRoundActionsCommandHandler handler;
-    private ProcessedEventPort processedEvents = (roundId, consumer) -> true;
+    private final Map<Coordinate, Handoff> plans = new HashMap<>();
 
     @BeforeEach
     void setUp() {
-        lenient().when(handoffs.lock(any())).thenReturn(Handoff.EMPTY);
+        lenient().when(handoffs.lock(any())).thenAnswer(call -> plans.getOrDefault(call.getArgument(0), Handoff.EMPTY));
+        lenient()
+                .doAnswer(call -> plans.put(call.getArgument(0), call.getArgument(1)))
+                .when(handoffs)
+                .save(any(), any());
         lenient().when(rules.probabilityFloor()).thenReturn(0);
         lenient().when(rules.probabilityCeiling()).thenReturn(90);
         handler = new ReplayRoundActionsCommandHandler(
-                buffer,
                 handoffs,
                 resolveEra,
-                (roundId, consumer) -> processedEvents.claim(roundId, consumer),
                 futureEvents,
                 eraIndex,
                 scanEntitlements,
@@ -184,7 +183,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
         given(eraIndex.opening(GAME_ID, ERA_NUMBER))
                 .willReturn(Optional.of(new EraOpeningPublished(GAME_ID, ERA_NUMBER, List.of())));
-        given(handoffs.lock(two)).willReturn(Handoff.EMPTY.close(), waiting, Handoff.PROCESSED);
+        given(handoffs.lock(two)).willReturn(Handoff.EMPTY.close(), waiting, SETTLED);
         given(handoffs.lock(one)).willReturn(Handoff.EMPTY.close());
         given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 3))).willReturn(Handoff.EMPTY);
         handler.receive(two, empty);
@@ -566,7 +565,7 @@ class ReplayRoundActionsCommandHandlerTest {
         assertThat(saved.getValue().tapestry()).isEqualTo(TapestryState.SPENT);
         given(eraIndex.connections(GAME_ID, ERA_NUMBER)).willReturn(Optional.of(saved.getValue()));
         var third = new Coordinate(GAME_ID, ERA_NUMBER, 3);
-        given(handoffs.lock(second)).willReturn(Handoff.PROCESSED);
+        given(handoffs.lock(second)).willReturn(SETTLED);
         given(handoffs.lock(third)).willReturn(Handoff.EMPTY.close());
         handler.receive(third, new FrozenRound(List.of(specialActionBy(actor, "TAPESTRY", null, null)), Set.of()));
         then(publisher)
@@ -669,7 +668,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(eraIndex.opening(GAME_ID, ERA_NUMBER))
                 .willReturn(Optional.of(new EraOpeningPublished(
                         GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
-        lenient().when(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 1))).thenReturn(Handoff.PROCESSED);
+        lenient().when(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 1))).thenReturn(SETTLED);
         lenient().when(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 3))).thenReturn(Handoff.EMPTY);
         given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
         lenient().when(futureEvents.findById(event.id())).thenReturn(event);
@@ -679,8 +678,7 @@ class ReplayRoundActionsCommandHandlerTest {
     @Test
     void settledRoundWaitsForResolutionRequestAndIgnoresFreshDuplicates() {
         var key = new Coordinate(GAME_ID, ERA_NUMBER, 3);
-        given(handoffs.isTwoSlot(GAME_ID)).willReturn(true);
-        given(handoffs.lock(key)).willReturn(Handoff.PROCESSED, Handoff.PROCESSED.requestResolution());
+        given(handoffs.lock(key)).willReturn(SETTLED, SETTLED.requestResolution());
         handler.requestResolution(GAME_ID, ERA_NUMBER);
         handler.requestResolution(GAME_ID, ERA_NUMBER);
         then(resolveEra).should().resolve(GAME_ID, ERA_NUMBER);
@@ -752,38 +750,30 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void singleSlotResolutionWaitsForEveryCloseAndDrainsInOrder() {
-        rememberHandoffs();
-        handler.replay(GAME_ID, ERA_NUMBER, 3);
+    void publicClosesAloneCannotAdvanceAnEra() {
+        for (int round = 3; round >= 1; round--) {
+            handler.replay(GAME_ID, ERA_NUMBER, round);
+        }
         handler.requestResolution(GAME_ID, ERA_NUMBER);
-        handler.replay(GAME_ID, ERA_NUMBER, 2);
-        then(buffer).should(never()).findByRound(any(), anyInt(), anyInt());
         then(resolveEra).shouldHaveNoInteractions();
-
-        handler.replay(GAME_ID, ERA_NUMBER, 1);
-        handler.requestResolution(GAME_ID, ERA_NUMBER);
-        handler.replay(GAME_ID, ERA_NUMBER, 3);
-        var order = inOrder(buffer, resolveEra);
+        then(publisher).shouldHaveNoInteractions();
+        for (int round = 3; round >= 1; round--) {
+            handler.receive(new Coordinate(GAME_ID, ERA_NUMBER, round), new FrozenRound(List.of(), Set.of()));
+        }
+        var order = inOrder(publisher, resolveEra);
         for (int round = 1; round <= 3; round++) {
-            order.verify(buffer).findByRound(GAME_ID, ERA_NUMBER, round);
+            order.verify(publisher).roundReplayed(GAME_ID, ERA_NUMBER, round);
         }
         order.verify(resolveEra).resolve(GAME_ID, ERA_NUMBER);
-        then(resolveEra).should().resolve(GAME_ID, ERA_NUMBER);
-    }
-
-    @Test
-    void singleSlotResolutionAfterSettlementNeedsNoFrozenRound() {
-        given(handoffs.lock(any())).willReturn(Handoff.PROCESSED);
         handler.requestResolution(GAME_ID, ERA_NUMBER);
         then(resolveEra).should().resolve(GAME_ID, ERA_NUMBER);
-        then(buffer).shouldHaveNoInteractions();
     }
 
     private void replayAfterEarlierRounds(int round) {
         for (int previous = 1; previous < round; previous++) {
             lenient()
                     .when(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, previous)))
-                    .thenReturn(Handoff.PROCESSED);
+                    .thenReturn(SETTLED);
         }
         handler.replay(GAME_ID, ERA_NUMBER, round);
     }
@@ -816,39 +806,6 @@ class ReplayRoundActionsCommandHandlerTest {
         assertThatThrownBy(() -> handler.receive(key, input)).isInstanceOf(IllegalStateException.class);
         then(handoffs).should(never()).save(any(), any());
         then(publisher).shouldHaveNoInteractions();
-    }
-
-    @Test
-    void legacyRallyRetainsDestinationOnlyMatching() {
-        var eventId = UUID.randomUUID();
-        var y = UUID.randomUUID();
-        var actor = UUID.randomUUID();
-        var event = drafted(eventId, outcome(y, 40), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 30));
-        given(futureEvents.findById(eventId)).willReturn(event);
-        given(rules.pushShift(CardGrade.I)).willReturn(10);
-        given(rules.rallyMultiplier()).willReturn(1.5);
-        var own = cardPlayedByGraded(actor, "PUSH", CardGrade.I, eventId, null, y);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(List.of(own, rally(actor, eventId, y)));
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-        assertThat(probabilityOf(event, y)).isEqualTo(55);
-    }
-
-    @Test
-    void legacyModifiersKeepTheFirstActionWhenADeclarationPrecedesTheCard() {
-        var eventId = UUID.randomUUID();
-        var y = UUID.randomUUID();
-        var actor = UUID.randomUUID();
-        var event = drafted(eventId, outcome(y, 40), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 30));
-        given(futureEvents.findById(eventId)).willReturn(event);
-        given(rules.pushShift(CardGrade.I)).willReturn(10);
-        given(rules.rallyMultiplier()).willReturn(1.5);
-        var push = cardPlayedByGraded(actor, "PUSH", CardGrade.I, eventId, null, y);
-        var amplify = playerTargetedCard(UUID.randomUUID(), "AMPLIFY", CardGrade.II, actor, null);
-        var redirect = playerTargetedCard(UUID.randomUUID(), "REDIRECT", actor, null);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(rally(actor, eventId, y), push, amplify, redirect));
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-        assertThat(probabilityOf(event, y)).isEqualTo(55);
     }
 
     @Test
@@ -1010,21 +967,34 @@ class ReplayRoundActionsCommandHandlerTest {
 
     private void receiveClosedRound(FrozenRound round) {
         var key = new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close(), Handoff.PROCESSED);
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close(), SETTLED);
         handler.receive(key, round);
         handler.receive(key, round);
         then(handoffs).should().save(key, new Handoff(true, round, true, false));
-        then(buffer).shouldHaveNoInteractions();
     }
 
     @Test
     void replay_emptyBuffer_doesNothing() {
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(List.of());
+        givenRound(ROUND_NUMBER, List.of());
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         then(futureEvents).should(never()).append(any(), any());
-        then(publisher).should(never()).publish(any());
+        assertOnlySettlement();
+    }
+
+    private void assertOnlySettlement() {
+        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
+        then(publisher).should().publish(captor.capture());
+        assertThat(captor.getValue().payload()).isInstanceOf(RoundResolutionSettled.class);
+    }
+
+    private List<TimelineEventEnvelope> effectsBeforeSettlement(int count) {
+        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
+        then(publisher).should(times(count + 1)).publish(captor.capture());
+        var events = captor.getAllValues();
+        assertThat(events.getLast().payload()).isInstanceOf(RoundResolutionSettled.class);
+        return events.subList(0, count);
     }
 
     @Test
@@ -1032,12 +1002,12 @@ class ReplayRoundActionsCommandHandlerTest {
         // Since action-event 6, a DECOY CardPlayed carries only a disguise category and no target of any
         // kind. Replay must accept the missing target without failure and apply no probability effect —
         // exactly as it treats DECOY today.
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(List.of(targetlessDecoy()));
+        givenRound(ROUND_NUMBER, List.of(targetlessDecoy()));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         then(futureEvents).shouldHaveNoInteractions();
-        then(publisher).should(never()).publish(any());
+        assertOnlySettlement();
         then(weaverChainSaga).shouldHaveNoInteractions();
     }
 
@@ -1052,8 +1022,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(targetlessDecoy(), cardPlayed("PUSH", eventId, null, a)));
+        givenRound(ROUND_NUMBER, List.of(targetlessDecoy(), cardPlayed("PUSH", eventId, null, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1071,8 +1040,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("PUSH", eventId, null, a)));
+        givenRound(ROUND_NUMBER, List.of(cardPlayed("PUSH", eventId, null, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1090,8 +1058,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var futureEvent = drafted(eventId, outcome(target, 50), outcome(other1, 30), outcome(other2, 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(rules.pushShift(CardGrade.II)).willReturn(20);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("PUSH", eventId, null, target), specialAction("SEAL", eventId, target)));
+        givenRound(
+                ROUND_NUMBER,
+                List.of(cardPlayed("PUSH", eventId, null, target), specialAction("SEAL", eventId, target)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1104,8 +1073,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var a = UUID.randomUUID();
         var pushingPlayer = UUID.randomUUID();
         var nullifyingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         nullifyTargets(nullifyingPlayer, List.of(pushingPlayer))));
 
@@ -1122,10 +1092,11 @@ class ReplayRoundActionsCommandHandlerTest {
         var target = UUID.randomUUID();
         var sealingPlayer = UUID.randomUUID();
         var nullifyingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialActionBy(sealingPlayer, "SEAL", eventId, target),
-                        nullifyTargets(nullifyingPlayer, List.of(sealingPlayer))));
+                        nullifySpecials(nullifyingPlayer, List.of(sealingPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1147,8 +1118,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         nullifyTargets(playerB, List.of(playerA)),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         nullifyTargets(playerA, List.of(playerB))));
@@ -1163,8 +1135,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var eventId = UUID.randomUUID();
         var outcomeId = UUID.randomUUID();
         var pushingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, outcomeId),
                         nullifyTargets(UUID.randomUUID(), List.of(pushingPlayer)),
                         nullifyTargets(UUID.randomUUID(), List.of(pushingPlayer))));
@@ -1180,8 +1153,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var firstScanner = UUID.randomUUID();
         var secondScanner = UUID.randomUUID();
         var eventId = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         scanListMode(firstScanner, CardGrade.I, List.of(eventId)),
                         nullifyTargets(UUID.randomUUID(), List.of(firstScanner, secondScanner)),
                         scanListMode(secondScanner, CardGrade.I, List.of(eventId))));
@@ -1195,8 +1169,9 @@ class ReplayRoundActionsCommandHandlerTest {
     @Test
     void replay_gradeTwoNullifyWithNonSubmittingTargetCancelsTheSubmittedAction() {
         var pushingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", UUID.randomUUID(), null, UUID.randomUUID()),
                         nullifyTargets(UUID.randomUUID(), List.of(UUID.randomUUID(), pushingPlayer))));
 
@@ -1218,8 +1193,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         nullifyTargets(UUID.randomUUID(), List.of(UUID.randomUUID(), UUID.randomUUID())),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a)));
 
@@ -1236,8 +1212,7 @@ class ReplayRoundActionsCommandHandlerTest {
         var firstNullify = nullifyTargets(playerA, List.of(playerB, pushingPlayer));
         var secondNullify = nullifyTargets(playerB, List.of(playerA));
         var push = cardPlayedBy(pushingPlayer, "PUSH", UUID.randomUUID(), null, UUID.randomUUID());
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(firstNullify, push, secondNullify), List.of(secondNullify, push, firstNullify));
+        givenRound(ROUND_NUMBER, List.of(firstNullify, push, secondNullify));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
@@ -1260,8 +1235,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.amplifyMultiplier(CardGrade.II)).willReturn(2.0);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         playerTargetedCard(amplifyingPlayer, "AMPLIFY", pushingPlayer, null),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a)));
 
@@ -1284,8 +1260,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.amplifyMultiplier(CardGrade.III)).willReturn(3.0);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         playerTargetedCard(amplifyingPlayer, "AMPLIFY", CardGrade.III, pushingPlayer, null)));
 
@@ -1301,8 +1278,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var scannedEventId = UUID.randomUUID();
         given(futureEvents.findById(scannedEventId))
                 .willReturn(drafted(scannedEventId, outcome(UUID.randomUUID(), 100)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(targetPlayer, "SCAN", scannedEventId, null, null),
                         playerTargetedCard(UUID.randomUUID(), "AMPLIFY", targetPlayer, null)));
 
@@ -1334,7 +1312,7 @@ class ReplayRoundActionsCommandHandlerTest {
             var futureEvent = drafted(
                     eventId, outcome(outcomeId, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
             given(futureEvents.findById(eventId)).willReturn(futureEvent);
-            given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(arrival);
+            givenRound(ROUND_NUMBER, arrival);
 
             handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1357,8 +1335,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(cancelledPlayer, "PUSH", eventId, null, a),
                         playerTargetedCard(UUID.randomUUID(), "AMPLIFY", cancelledPlayer, null),
                         nullifyTargets(UUID.randomUUID(), List.of(cancelledPlayer)),
@@ -1402,7 +1381,7 @@ class ReplayRoundActionsCommandHandlerTest {
             // Amplifies land on both sides of the Push, so submission order cannot pick the multiplier.
             actions.add(playerTargetedCard(UUID.randomUUID(), "AMPLIFY", grades.get(i), pushingPlayer, null));
         }
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(actions);
+        givenRound(ROUND_NUMBER, actions);
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1422,8 +1401,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.rallyMultiplier()).willReturn(1.5);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         rally(UUID.randomUUID(), eventId, a),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         playerTargetedCard(UUID.randomUUID(), "AMPLIFY", CardGrade.I, pushingPlayer, null)));
@@ -1451,7 +1431,7 @@ class ReplayRoundActionsCommandHandlerTest {
         for (int i = 0; i < redirects; i++) {
             actions.add(playerTargetedCard(UUID.randomUUID(), "REDIRECT", pushingPlayer, null));
         }
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(actions);
+        givenRound(ROUND_NUMBER, actions);
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1480,8 +1460,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.amplifyMultiplier(CardGrade.III)).willReturn(3.0);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(amplifiedCollidingPlayer, "COLLIDE", amplifiedEventId, amplifiedX, amplifiedY),
                         cardPlayedBy(plainCollidingPlayer, "COLLIDE", plainEventId, plainX, plainY),
                         playerTargetedCard(UUID.randomUUID(), "AMPLIFY", CardGrade.III, amplifiedCollidingPlayer, null),
@@ -1509,17 +1490,17 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.probabilityCeiling()).willReturn(90);
         var pushingPlayer = UUID.randomUUID();
         var corruptingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, target),
                         corrupt(corruptingPlayer, pushingPlayer)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         assertThat(probabilityOf(futureEvent, target)).isEqualTo(30);
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        var confirmed = (CorruptInversionConfirmed) captor.getValue().payload();
+        var confirmed = (CorruptInversionConfirmed)
+                effectsBeforeSettlement(1).getFirst().payload();
         assertThat(confirmed.tookEffect()).isTrue();
         assertThat(confirmed.corruptingPlayerId()).isEqualTo(corruptingPlayer);
         assertThat(confirmed.targetEventId()).isEqualTo(eventId);
@@ -1537,8 +1518,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.suppressShift(CardGrade.II)).willReturn(-20);
         var pushingPlayer = UUID.randomUUID();
         var corruptingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialAction("SEAL", eventId, target),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, target),
                         corrupt(corruptingPlayer, pushingPlayer)));
@@ -1546,26 +1528,22 @@ class ReplayRoundActionsCommandHandlerTest {
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         assertThat(probabilityOf(futureEvent, target)).isEqualTo(50);
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        var confirmed = (CorruptInversionConfirmed) captor.getValue().payload();
+        var confirmed = (CorruptInversionConfirmed)
+                effectsBeforeSettlement(1).getFirst().payload();
         assertThat(confirmed.tookEffect()).isFalse();
     }
 
     @Test
     void replay_corruptWithNoMatchingCard_noConfirmationPublished() {
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(corrupt(UUID.randomUUID(), UUID.randomUUID())));
+        givenRound(ROUND_NUMBER, List.of(corrupt(UUID.randomUUID(), UUID.randomUUID())));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
-        then(publisher).should(never()).publish(any());
+        assertOnlySettlement();
     }
 
     @Test
     void replay_mimicCopiesCorrelatedPush_appliesTwoIndependentPushes() {
-        var replayedRounds = new HashSet<UUID>();
-        processedEvents = (roundId, consumer) -> replayedRounds.add(roundId);
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
@@ -1577,9 +1555,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.probabilityCeiling()).willReturn(90);
         var pushingPlayer = UUID.randomUUID();
         var mimicPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(
-                        List.of(cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a), mimic(mimicPlayer, eventId, a)));
+        givenRound(
+                ROUND_NUMBER,
+                List.of(cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a), mimic(mimicPlayer, eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1589,7 +1567,8 @@ class ReplayRoundActionsCommandHandlerTest {
                 .isEqualTo(100);
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
-        then(buffer).should().findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        assertThat(plans.get(new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).settled())
+                .isTrue();
         then(publisher).should(times(1)).publish(argThat(event -> event.payload() instanceof MimicCopyResolved));
         assertMimicResult(mimicPlayer, eventId, a, true, true);
     }
@@ -1604,9 +1583,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         var pushingPlayer = UUID.randomUUID();
         var mimicPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(
-                        List.of(cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a), mimic(mimicPlayer, eventId, a)));
+        givenRound(
+                ROUND_NUMBER,
+                List.of(cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a), mimic(mimicPlayer, eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1635,8 +1614,7 @@ class ReplayRoundActionsCommandHandlerTest {
                     cardPlayedByGraded(weakPlayer, "PUSH", CardGrade.I, eventId, null, a),
                     cardPlayedByGraded(strongPlayer, "PUSH", CardGrade.III, eventId, null, a),
                     mimic(mimicPlayer, eventId, a));
-            given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                    .willReturn(weakFirst ? arrival : arrival.reversed());
+            givenRound(ROUND_NUMBER, weakFirst ? arrival : arrival.reversed());
 
             handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1663,8 +1641,7 @@ class ReplayRoundActionsCommandHandlerTest {
                     cardPlayedByGraded(UUID.randomUUID(), "PUSH", CardGrade.I, eventId, null, a),
                     cardPlayedByGraded(UUID.randomUUID(), "SUPPRESS", CardGrade.III, eventId, null, a),
                     mimic(UUID.randomUUID(), eventId, a));
-            given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                    .willReturn(pushFirst ? arrival : arrival.reversed());
+            givenRound(ROUND_NUMBER, pushFirst ? arrival : arrival.reversed());
 
             handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1685,8 +1662,8 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.suppressShift(CardGrade.II)).willReturn(-20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("SUPPRESS", eventId, null, a), mimic(UUID.randomUUID(), eventId, a)));
+        givenRound(
+                ROUND_NUMBER, List.of(cardPlayed("SUPPRESS", eventId, null, a), mimic(UUID.randomUUID(), eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1705,8 +1682,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.swingShift(CardGrade.II)).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("SWING", eventId, a, b), mimic(UUID.randomUUID(), eventId, a)));
+        givenRound(ROUND_NUMBER, List.of(cardPlayed("SWING", eventId, a, b), mimic(UUID.randomUUID(), eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1725,8 +1701,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.swingShift(CardGrade.II)).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("SWING", eventId, c, a), mimic(UUID.randomUUID(), eventId, a)));
+        givenRound(ROUND_NUMBER, List.of(cardPlayed("SWING", eventId, c, a), mimic(UUID.randomUUID(), eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1747,8 +1722,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
         var pushingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         corrupt(UUID.randomUUID(), pushingPlayer),
                         mimic(UUID.randomUUID(), eventId, a)));
@@ -1772,8 +1748,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
         var pushingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedByGraded(pushingPlayer, "PUSH", CardGrade.I, eventId, null, a),
                         playerTargetedCard(UUID.randomUUID(), "AMPLIFY", CardGrade.I, pushingPlayer, null),
                         mimic(UUID.randomUUID(), eventId, a)));
@@ -1791,8 +1768,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var pushingPlayer = UUID.randomUUID();
         var nullifyingPlayer = UUID.randomUUID();
         var mimicPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         nullifyTargets(nullifyingPlayer, List.of(pushingPlayer)),
                         mimic(mimicPlayer, eventId, a)));
@@ -1816,8 +1794,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.probabilityCeiling()).willReturn(90);
         var pushingPlayer = UUID.randomUUID();
         var mimicPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialAction("SEAL", eventId, a),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         mimic(mimicPlayer, eventId, a)));
@@ -1833,8 +1812,7 @@ class ReplayRoundActionsCommandHandlerTest {
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
         var mimicPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(mimic(mimicPlayer, eventId, a)));
+        givenRound(ROUND_NUMBER, List.of(mimic(mimicPlayer, eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1846,10 +1824,11 @@ class ReplayRoundActionsCommandHandlerTest {
     @Test
     void replay_nullifiedMimicDoesNotPublishAResult() {
         var mimicPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         mimic(mimicPlayer, UUID.randomUUID(), UUID.randomUUID()),
-                        nullifyTargets(UUID.randomUUID(), List.of(mimicPlayer))));
+                        nullifySpecials(UUID.randomUUID(), List.of(mimicPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1884,8 +1863,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.rallyMultiplier()).willReturn(1.5);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("PUSH", eventId, null, a)));
+        givenRound(ROUND_NUMBER, List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("PUSH", eventId, null, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1905,8 +1883,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.rallyMultiplier()).willReturn(1.5);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("SWING", eventId, c, a)));
+        givenRound(ROUND_NUMBER, List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("SWING", eventId, c, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1926,8 +1903,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.swingShift(CardGrade.II)).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("SWING", eventId, a, b)));
+        givenRound(ROUND_NUMBER, List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("SWING", eventId, a, b)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1947,8 +1923,8 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.suppressShift(CardGrade.II)).willReturn(-20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("SUPPRESS", eventId, null, a)));
+        givenRound(
+                ROUND_NUMBER, List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("SUPPRESS", eventId, null, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -1965,8 +1941,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(c, 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(rules.pushShift(CardGrade.II)).willReturn(20);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialAction("SEAL", eventId, a),
                         rally(UUID.randomUUID(), eventId, a),
                         cardPlayed("PUSH", eventId, null, a)));
@@ -1990,8 +1967,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER)).willReturn(List.of());
         // A RALLY entry should never reach round 2's buffer in production, but the replay handler still
         // must not consult it defensively (the round-action contract: Round 1 only).
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 2))
-                .willReturn(List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("PUSH", eventId, null, a)));
+        givenRound(2, List.of(rally(UUID.randomUUID(), eventId, a), cardPlayed("PUSH", eventId, null, a)));
 
         replayAfterEarlierRounds(2);
 
@@ -2012,8 +1988,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.probabilityCeiling()).willReturn(90);
         var pushingPlayer = UUID.randomUUID();
         var mimicPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         rally(UUID.randomUUID(), eventId, a),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         mimic(mimicPlayer, eventId, a)));
@@ -2036,8 +2013,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.rallyMultiplier()).willReturn(1.5);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         rally(UUID.randomUUID(), eventId, a),
                         rally(UUID.randomUUID(), eventId, a),
                         cardPlayed("PUSH", eventId, null, a)));
@@ -2059,8 +2037,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.momentumBonus()).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialAction("SEAL", eventId, a), momentum(UUID.randomUUID(), eventId, a)));
+        givenRound(ROUND_NUMBER, List.of(specialAction("SEAL", eventId, a), momentum(UUID.randomUUID(), eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2084,8 +2061,8 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(momentum(UUID.randomUUID(), eventId, a), cardPlayed("PUSH", eventId, null, a)));
+        givenRound(
+                ROUND_NUMBER, List.of(momentum(UUID.randomUUID(), eventId, a), cardPlayed("PUSH", eventId, null, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2104,8 +2081,7 @@ class ReplayRoundActionsCommandHandlerTest {
         futureEvent.sealOutcome(a);
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(rules.momentumBonus()).willReturn(10);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(momentum(UUID.randomUUID(), eventId, a)));
+        givenRound(ROUND_NUMBER, List.of(momentum(UUID.randomUUID(), eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2122,8 +2098,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId))
                 .willReturn(drafted(eventId, outcome(a, 50), outcome(UUID.randomUUID(), 50)));
         // A MOMENTUM entry only ever reaches Round 1's buffer; a later round must still ignore one defensively.
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, roundNumber))
-                .willReturn(List.of(momentum(UUID.randomUUID(), eventId, a)));
+        givenRound(roundNumber, List.of(momentum(UUID.randomUUID(), eventId, a)));
 
         replayAfterEarlierRounds(roundNumber);
 
@@ -2134,10 +2109,11 @@ class ReplayRoundActionsCommandHandlerTest {
     @EnumSource(NullifyTargetPosition.class)
     void replay_nullifyNamingTheMomentumDeclarer_cancelsTheBonus(NullifyTargetPosition position) {
         var declarer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         momentum(declarer, UUID.randomUUID(), UUID.randomUUID()),
-                        nullifyTargets(UUID.randomUUID(), position.targets(declarer))));
+                        nullifySpecials(UUID.randomUUID(), position.targets(declarer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2159,12 +2135,13 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         momentum(declarer, eventId, a),
                         cardPlayed("PUSH", eventId, null, b),
                         cardPlayed("PUSH", eventId, null, c),
-                        nullifyTargets(UUID.randomUUID(), position.targets(declarer))));
+                        nullifySpecials(UUID.randomUUID(), position.targets(declarer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2191,8 +2168,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.momentumBonus()).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         momentum(UUID.randomUUID(), eventId, a),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, b),
                         nullifyTargets(UUID.randomUUID(), List.of(pushingPlayer))));
@@ -2215,11 +2193,12 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         rally(declarer, eventId, a),
                         cardPlayed("PUSH", eventId, null, a),
-                        nullifyTargets(UUID.randomUUID(), position.targets(declarer))));
+                        nullifySpecials(UUID.randomUUID(), position.targets(declarer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2239,7 +2218,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 specialActionBy(weaver, "THREAD", lowerEvent, outcome));
 
         for (var arrival : List.of(actions, actions.reversed())) {
-            given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(arrival);
+            givenRound(ROUND_NUMBER, arrival);
             var order = inOrder(weaverChainSaga);
 
             handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
@@ -2262,13 +2241,16 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.probabilityCeiling()).willReturn(90);
         var actions = List.of(
                 cardPlayedBy(declarer, "PUSH", eventId, null, a),
-                nullifyTargets(UUID.randomUUID(), List.of(declarer)),
+                nullifySpecials(UUID.randomUUID(), List.of(declarer)),
                 rally(declarer, eventId, a));
 
         for (var arrival : List.of(actions, actions.reversed())) {
             var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(c, 20));
             given(futureEvents.findById(eventId)).willReturn(futureEvent);
-            given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(arrival);
+            var declaration = actions.getLast();
+            plans.put(
+                    new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER),
+                    Handoff.EMPTY.receive(new FrozenRound(arrival, Set.of(declaration.envelopeEventId()))));
 
             handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2285,9 +2267,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var futureEvent =
                 drafted(eventId, outcome(a, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
-                        specialAction("ANNIHILATE", eventId, a), specialActionBy(weaver, "TAPESTRY", null, null)));
+        givenRound(
+                ROUND_NUMBER,
+                List.of(specialAction("ANNIHILATE", eventId, a), specialActionBy(weaver, "TAPESTRY", null, null)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2305,8 +2287,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var threader = UUID.randomUUID();
         var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(UUID.randomUUID(), 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialActionBy(threader, "THREAD", eventId, a),
                         specialActionBy(reweaver, "REWEAVE", eventId, b),
                         specialAction("ANNIHILATE", eventId, a)));
@@ -2323,10 +2306,11 @@ class ReplayRoundActionsCommandHandlerTest {
     @ValueSource(strings = {"THREAD", "TAPESTRY", "REWEAVE"})
     void replay_nullifyNamingTheWeaver_cancelsTheirSpecial(String specialAction) {
         var weaver = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialActionBy(weaver, specialAction, UUID.randomUUID(), UUID.randomUUID()),
-                        nullifyTargets(UUID.randomUUID(), List.of(weaver))));
+                        nullifySpecials(UUID.randomUUID(), List.of(weaver))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2341,8 +2325,7 @@ class ReplayRoundActionsCommandHandlerTest {
         var weaver = UUID.randomUUID();
         given(futureEvents.findById(eventId))
                 .willReturn(drafted(eventId, outcome(a, 50), outcome(UUID.randomUUID(), 50)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialActionBy(weaver, "THREAD", eventId, a)));
+        givenRound(ROUND_NUMBER, List.of(specialActionBy(weaver, "THREAD", eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2365,9 +2348,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(
-                        List.of(cardPlayed("PUSH", eventId, null, a), specialActionBy(weaver, "THREAD", eventId, b)));
+        givenRound(
+                ROUND_NUMBER,
+                List.of(cardPlayed("PUSH", eventId, null, a), specialActionBy(weaver, "THREAD", eventId, b)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2396,9 +2379,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.rallyMultiplier()).willReturn(1.5);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(
-                        List.of(rally(UUID.randomUUID(), eventId, a), specialActionBy(weaver, "THREAD", eventId, a)));
+        givenRound(
+                ROUND_NUMBER,
+                List.of(rally(UUID.randomUUID(), eventId, a), specialActionBy(weaver, "THREAD", eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2418,8 +2401,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(weaverChainSaga.playThread(GAME_ID, ERA_NUMBER, weaver, eventId, a))
                 .willReturn(true);
         given(rules.threadShift()).willReturn(0);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialActionBy(weaver, "THREAD", eventId, a)));
+        givenRound(ROUND_NUMBER, List.of(specialActionBy(weaver, "THREAD", eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2443,9 +2425,9 @@ class ReplayRoundActionsCommandHandlerTest {
                 .willReturn(true);
         given(rules.threadShift()).willReturn(0);
         given(rules.rallyMultiplier()).willReturn(1.5);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(
-                        List.of(rally(UUID.randomUUID(), eventId, a), specialActionBy(weaver, "THREAD", eventId, a)));
+        givenRound(
+                ROUND_NUMBER,
+                List.of(rally(UUID.randomUUID(), eventId, a), specialActionBy(weaver, "THREAD", eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2471,9 +2453,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.threadShift()).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
-                        specialActionBy(weaver, "THREAD", eventId, b), momentum(UUID.randomUUID(), eventId, a)));
+        givenRound(
+                ROUND_NUMBER,
+                List.of(specialActionBy(weaver, "THREAD", eventId, b), momentum(UUID.randomUUID(), eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2497,8 +2479,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("COLLIDE", eventId, a, b)));
+        givenRound(ROUND_NUMBER, List.of(cardPlayed("COLLIDE", eventId, a, b)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2516,8 +2497,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("COLLIDE", eventId, a, b)));
+        givenRound(ROUND_NUMBER, List.of(cardPlayed("COLLIDE", eventId, a, b)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2536,8 +2516,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("COLLIDE", eventId, a, b)));
+        givenRound(ROUND_NUMBER, List.of(cardPlayed("COLLIDE", eventId, a, b)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2559,8 +2538,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         playerTargetedCard(redirectingPlayer, "REDIRECT", pushingPlayer, null)));
 
@@ -2574,8 +2554,7 @@ class ReplayRoundActionsCommandHandlerTest {
 
     @Test
     void replay_redirectTargetingSkippedPlayer_isNoOp() {
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(playerTargetedCard(UUID.randomUUID(), "REDIRECT", UUID.randomUUID(), null)));
+        givenRound(ROUND_NUMBER, List.of(playerTargetedCard(UUID.randomUUID(), "REDIRECT", UUID.randomUUID(), null)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2589,8 +2568,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var scannedEventId = UUID.randomUUID();
         given(futureEvents.findById(scannedEventId))
                 .willReturn(drafted(scannedEventId, outcome(UUID.randomUUID(), 100)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(targetPlayer, "SCAN", scannedEventId, null, null),
                         playerTargetedCard(UUID.randomUUID(), "REDIRECT", targetPlayer, null)));
 
@@ -2611,8 +2591,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(c, 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(rules.pushShift(CardGrade.II)).willReturn(20);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialAction("SEAL", eventId, b),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         playerTargetedCard(UUID.randomUUID(), "REDIRECT", pushingPlayer, null)));
@@ -2636,8 +2617,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, c),
                         playerTargetedCard(UUID.randomUUID(), "REDIRECT", pushingPlayer, null)));
 
@@ -2658,8 +2640,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.swingShift(CardGrade.II)).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(swingingPlayer, "SWING", eventId, a, b),
                         playerTargetedCard(UUID.randomUUID(), "REDIRECT", swingingPlayer, null)));
 
@@ -2683,8 +2666,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         playerTargetedCard(redirectingPlayer, "REDIRECT", pushingPlayer, null),
                         nullifyTargets(UUID.randomUUID(), List.of(redirectingPlayer))));
@@ -2705,8 +2689,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(collidingPlayer, "COLLIDE", eventId, a, b),
                         playerTargetedCard(UUID.randomUUID(), "REDIRECT", collidingPlayer, null)));
 
@@ -2728,8 +2713,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.suppressShift(CardGrade.II)).willReturn(-10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(targetPlayer, "PUSH", eventId, null, a),
                         corrupt(UUID.randomUUID(), targetPlayer),
                         playerTargetedCard(UUID.randomUUID(), "REDIRECT", targetPlayer, null)));
@@ -2737,9 +2723,8 @@ class ReplayRoundActionsCommandHandlerTest {
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         assertThat(probabilityOf(futureEvent, b)).isEqualTo(20);
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        var confirmed = (CorruptInversionConfirmed) captor.getValue().payload();
+        var confirmed = (CorruptInversionConfirmed)
+                effectsBeforeSettlement(1).getFirst().payload();
         assertThat(confirmed.targetOutcomeId()).isEqualTo(a);
         assertThat(confirmed.tookEffect()).isTrue();
     }
@@ -2757,8 +2742,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.amplifyMultiplier(CardGrade.II)).willReturn(2.0);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(targetPlayer, "PUSH", eventId, null, a),
                         playerTargetedCard(UUID.randomUUID(), "AMPLIFY", targetPlayer, null),
                         playerTargetedCard(UUID.randomUUID(), "REDIRECT", targetPlayer, null)));
@@ -2781,8 +2767,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.rallyMultiplier()).willReturn(1.5);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         rally(UUID.randomUUID(), eventId, b),
                         cardPlayedBy(targetPlayer, "PUSH", eventId, null, a),
                         playerTargetedCard(UUID.randomUUID(), "REDIRECT", targetPlayer, null)));
@@ -2804,8 +2791,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayedBy(targetPlayer, "PUSH", eventId, null, a),
                         mimic(UUID.randomUUID(), eventId, a),
                         playerTargetedCard(UUID.randomUUID(), "REDIRECT", targetPlayer, null)));
@@ -2829,8 +2817,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.amplifyMultiplier(CardGrade.II)).willReturn(2.0);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialAction("SEAL", eventId, a),
                         cardPlayedBy(pushingPlayer, "PUSH", eventId, null, a),
                         playerTargetedCard(UUID.randomUUID(), "AMPLIFY", pushingPlayer, null)));
@@ -2873,13 +2862,12 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER))
                 .willReturn(List.of(new IndexedEventId(eventId, 0)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, laterRound - 1))
-                .willReturn(List.of(cardPlayed("STALL", eventId, null, null)));
+        givenRound(laterRound - 1, List.of(cardPlayed("STALL", eventId, null, null)));
         replayAfterEarlierRounds(laterRound - 1);
         assertThat(futureEvent.stalled()).isTrue();
         var stalledOutcomes = List.copyOf(futureEvent.outcomes());
         clearInvocations(futureEvents, publisher);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, laterRound)).willReturn(eventEffects(effect, eventId, b, a));
+        givenRound(laterRound, eventEffects(effect, eventId, b, a));
 
         replayAfterEarlierRounds(laterRound);
 
@@ -2903,6 +2891,7 @@ class ReplayRoundActionsCommandHandlerTest {
                             event.payload().equals(new AdjustedBandsPublished(GAME_ID, ERA_NUMBER, List.of()))));
         }
         then(publisher).should().roundReplayed(GAME_ID, ERA_NUMBER, laterRound);
+        then(publisher).should().publish(argThat(event -> event.payload() instanceof RoundResolutionSettled));
         then(publisher).shouldHaveNoMoreInteractions();
     }
 
@@ -2940,7 +2929,7 @@ class ReplayRoundActionsCommandHandlerTest {
         stubEffectRules(effect);
         var actions = new ArrayList<>(eventEffects(effect, eventId, b, a));
         actions.add(cardPlayed("STALL", eventId, null, null));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(actions);
+        givenRound(ROUND_NUMBER, actions);
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -2968,8 +2957,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var b = UUID.randomUUID();
         var stallingPlayer = UUID.randomUUID();
         var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(UUID.randomUUID(), 20));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 1))
-                .willReturn(List.of(
+        givenRound(
+                1,
+                List.of(
                         cardPlayedBy(stallingPlayer, "STALL", eventId, null, null),
                         nullifyTargets(UUID.randomUUID(), List.of(stallingPlayer))));
         handler.replay(GAME_ID, ERA_NUMBER, 1);
@@ -2977,7 +2967,7 @@ class ReplayRoundActionsCommandHandlerTest {
         then(futureEvents).shouldHaveNoInteractions();
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         stubEffectRules(effect);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 3)).willReturn(eventEffects(effect, eventId, b, a));
+        givenRound(3, eventEffects(effect, eventId, b, a));
 
         replayAfterEarlierRounds(3);
 
@@ -2995,8 +2985,9 @@ class ReplayRoundActionsCommandHandlerTest {
         futureEvent.markStalled();
         var before = List.copyOf(futureEvent.outcomes());
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 3))
-                .willReturn(List.of(
+        givenRound(
+                3,
+                List.of(
                         cardPlayedBy(shifterPlayer, "PUSH", eventId, null, a),
                         corrupt(UUID.randomUUID(), shifterPlayer),
                         playerTargetedCard(UUID.randomUUID(), "AMPLIFY", shifterPlayer, null),
@@ -3013,6 +3004,7 @@ class ReplayRoundActionsCommandHandlerTest {
                         && result.copied()
                         && !result.tookEffect()));
         then(publisher).should().roundReplayed(GAME_ID, ERA_NUMBER, 3);
+        then(publisher).should().publish(argThat(event -> event.payload() instanceof RoundResolutionSettled));
         then(publisher).shouldHaveNoMoreInteractions();
         then(rules).shouldHaveNoInteractions();
     }
@@ -3030,8 +3022,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(stalledId)).willReturn(stalled);
         given(futureEvents.findById(activeId)).willReturn(active);
         stubEffectRules("PUSH");
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 3))
-                .willReturn(List.of(
+        givenRound(
+                3,
+                List.of(
                         cardPlayed("PUSH", stalledId, null, a),
                         specialAction("ANNIHILATE", stalledId, a),
                         specialAction("CASCADE", stalledId, a),
@@ -3045,6 +3038,7 @@ class ReplayRoundActionsCommandHandlerTest {
         then(futureEvents).should(times(1)).findById(stalledId);
         then(futureEvents).should(never()).append(eq(stalledId), any());
         then(publisher).should().roundReplayed(GAME_ID, ERA_NUMBER, 3);
+        then(publisher).should().publish(argThat(event -> event.payload() instanceof RoundResolutionSettled));
         then(publisher).shouldHaveNoMoreInteractions();
         then(cascadeCarryForward).shouldHaveNoInteractions();
         then(weaverChainSaga).shouldHaveNoInteractions();
@@ -3060,7 +3054,7 @@ class ReplayRoundActionsCommandHandlerTest {
         futureEvent.clearStalled();
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         stubEffectRules("PUSH");
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER + 1, 1)).willReturn(List.of(cardPlayed("PUSH", eventId, null, a)));
+        givenRound(ERA_NUMBER + 1, 1, List.of(cardPlayed("PUSH", eventId, null, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER + 1, 1);
 
@@ -3090,7 +3084,7 @@ class ReplayRoundActionsCommandHandlerTest {
         var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(UUID.randomUUID(), 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         stubEffectRules(effect);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 1)).willReturn(eventEffects(effect, eventId, b, a));
+        givenRound(1, eventEffects(effect, eventId, b, a));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
 
@@ -3112,9 +3106,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 })
                 .given(futureEvents)
                 .append(eq(eventId), any());
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 2))
-                .willReturn(List.of(
-                        cardPlayed("PUSH", eventId, null, a), cardPlayedBy(player, "SCAN", eventId, null, null)));
+        givenRound(2, List.of(cardPlayed("PUSH", eventId, null, a), cardPlayedBy(player, "SCAN", eventId, null, null)));
         given(scanEntitlements.findByGameAndEra(GAME_ID, ERA_NUMBER))
                 .willReturn(List.of(new ScanEntitlement(player, eventId)));
         given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER))
@@ -3127,15 +3119,13 @@ class ReplayRoundActionsCommandHandlerTest {
 
         then(futureEvents).should().findById(eventId);
         then(scanEntitlements).should().upsert(GAME_ID, ERA_NUMBER, player, eventId);
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should(times(2)).publish(captor.capture());
-        var revealed =
-                (ProbabilityStateRevealed) captor.getAllValues().getFirst().payload();
+        var effects = effectsBeforeSettlement(2);
+        var revealed = (ProbabilityStateRevealed) effects.getFirst().payload();
         assertThat(revealed.outcomes())
                 .filteredOn(outcome -> outcome.outcomeId().equals(a))
                 .extracting(ProbabilityStateRevealed.OutcomeState::probability)
                 .containsExactly(42);
-        var bands = (AdjustedBandsPublished) captor.getAllValues().getLast().payload();
+        var bands = (AdjustedBandsPublished) effects.getLast().payload();
         assertThat(bandOf(bands.eventStates().getFirst(), a)).isEqualTo(ProbabilityBand.MEDIUM);
         assertThat(probabilityOf(FutureEvent.replay(eventId, history), a)).isEqualTo(42);
     }
@@ -3156,9 +3146,8 @@ class ReplayRoundActionsCommandHandlerTest {
                 })
                 .given(futureEvents)
                 .append(eq(eventId), any());
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 2))
-                .willReturn(List.of(
-                        specialAction("ANNIHILATE", eventId, c), cardPlayedBy(player, "SCAN", eventId, null, null)));
+        givenRound(
+                2, List.of(specialAction("ANNIHILATE", eventId, c), cardPlayedBy(player, "SCAN", eventId, null, null)));
         given(scanEntitlements.findByGameAndEra(GAME_ID, ERA_NUMBER))
                 .willReturn(List.of(new ScanEntitlement(player, eventId)));
         given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER))
@@ -3201,8 +3190,8 @@ class ReplayRoundActionsCommandHandlerTest {
         var stalled = drafted(eventId, outcomes.toArray(Outcome[]::new));
         stalled.markStalled();
         given(futureEvents.findById(eventId)).willReturn(active, stalled);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 1)).willReturn(List.of(cardPlayed("PUSH", eventId, null, a)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 3)).willReturn(List.of(cardPlayed("PUSH", eventId, null, a)));
+        givenRound(1, List.of(cardPlayed("PUSH", eventId, null, a)));
+        givenRound(3, List.of(cardPlayed("PUSH", eventId, null, a)));
         stubEffectRules("PUSH");
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
@@ -3227,9 +3216,7 @@ class ReplayRoundActionsCommandHandlerTest {
         } else {
             given(futureEvents.findById(eventId)).willThrow(new FutureEventNotFoundException(eventId));
         }
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 1))
-                .willReturn(List.of(
-                        specialAction("SEAL", eventId, outcomeId), cardPlayed("PUSH", eventId, null, outcomeId)));
+        givenRound(1, List.of(specialAction("SEAL", eventId, outcomeId), cardPlayed("PUSH", eventId, null, outcomeId)));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
 
@@ -3311,8 +3298,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 outcome(UUID.randomUUID(), 30),
                 outcome(UUID.randomUUID(), 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("STALL", eventId, null, null)));
+        givenRound(ROUND_NUMBER, List.of(cardPlayed("STALL", eventId, null, null)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3330,8 +3316,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 eventId, outcome(outcomeId, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
         futureEvent.resolve(GAME_ID, ERA_NUMBER, FixedDraw.of(0));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialAction("ANNIHILATE", eventId, outcomeId)));
+        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, outcomeId)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3346,8 +3331,7 @@ class ReplayRoundActionsCommandHandlerTest {
         var futureEvent =
                 drafted(eventId, outcome(target, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialAction("ANNIHILATE", eventId, target)));
+        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, target)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3450,11 +3434,11 @@ class ReplayRoundActionsCommandHandlerTest {
         givenRound(3, specialAction("FORESIGHT", first.eventId(), first.o3()));
         givenRound(2, specialAction("FORESIGHT", second.eventId(), second.o2()));
 
-        rememberHandoffs().put(new Coordinate(GAME_ID, ERA_NUMBER, 1), Handoff.PROCESSED);
+        plans.put(new Coordinate(GAME_ID, ERA_NUMBER, 1), SETTLED);
         handler.replay(GAME_ID, ERA_NUMBER, 3);
-        then(buffer).should(never()).findByRound(GAME_ID, ERA_NUMBER, 3);
+        assertThat(plans.get(new Coordinate(GAME_ID, ERA_NUMBER, 3)).settled()).isFalse();
         handler.replay(GAME_ID, ERA_NUMBER, 2);
-        then(buffer).should().findByRound(GAME_ID, ERA_NUMBER, 3);
+        assertThat(plans.get(new Coordinate(GAME_ID, ERA_NUMBER, 3)).settled()).isTrue();
 
         then(futureEvents).should(never()).append(eq(first.eventId()), any(OutcomeWritten.class));
         then(futureEvents).should().append(second.eventId(), new OutcomeWritten(second.eventId(), second.o2(), 2));
@@ -3502,7 +3486,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 2,
                 List.of(
                         specialActionBy(prophet, "FORESIGHT", w.eventId(), w.o3()),
-                        nullifyTargets(UUID.randomUUID(), List.of(prophet)),
+                        nullifySpecials(UUID.randomUUID(), List.of(prophet)),
                         specialAction("ANNIHILATE", w.eventId(), w.o1())));
 
         replayAfterEarlierRounds(2);
@@ -3602,7 +3586,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 1,
                 List.of(
                         specialActionBy(prophet, "FORESIGHT", first.eventId(), first.o3()),
-                        nullifyTargets(UUID.randomUUID(), List.of(prophet))));
+                        nullifySpecials(UUID.randomUUID(), List.of(prophet))));
         givenRound(2, specialActionBy(prophet, "FORESIGHT", second.eventId(), second.o2()));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
@@ -3645,7 +3629,12 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     private void givenRound(int roundNumber, List<BufferedAction> actions) {
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, roundNumber)).willReturn(actions);
+        givenRound(ERA_NUMBER, roundNumber, actions);
+    }
+
+    private void givenRound(int era, int round, List<BufferedAction> actions) {
+        var mask = FrozenRound.cancellationsFor(actions);
+        plans.put(new Coordinate(GAME_ID, era, round), Handoff.EMPTY.receive(new FrozenRound(actions, mask)));
     }
 
     /** One event whose stored state the mocked repository hands back to every round's replay. */
@@ -3662,10 +3651,11 @@ class ReplayRoundActionsCommandHandlerTest {
         var target = UUID.randomUUID();
         var annihilatingPlayer = UUID.randomUUID();
         var nullifyingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialActionBy(annihilatingPlayer, "ANNIHILATE", eventId, target),
-                        nullifyTargets(nullifyingPlayer, List.of(annihilatingPlayer))));
+                        nullifySpecials(nullifyingPlayer, List.of(annihilatingPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3681,8 +3671,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId))
                 .willReturn(drafted(
                         eventId, outcome(UUID.randomUUID(), 33), outcome(UUID.randomUUID(), 33), outcome(leader, 34)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialActionBy(player, "ANNIHILATE", eventId, leader)));
+        givenRound(ROUND_NUMBER, List.of(specialActionBy(player, "ANNIHILATE", eventId, leader)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3701,8 +3690,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var eraser = UUID.randomUUID();
         var event = drafted(eventId, outcome(a, 40), outcome(b, 35), outcome(c, 25));
         given(futureEvents.findById(eventId)).willReturn(event);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialActionBy(eraser, "ANNIHILATE", eventId, b),
                         specialActionBy(weaver, "TAPESTRY", null, null)));
         given(weaverChainSaga.blockAnnihilate(GAME_ID, ERA_NUMBER, eventId, b)).willReturn(true);
@@ -3731,8 +3721,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var otherEraser = UUID.randomUUID();
         var event = drafted(eventId, outcome(a, 40), outcome(protectedOutcome, 35), outcome(unprotectedOutcome, 25));
         given(futureEvents.findById(eventId)).willReturn(event);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialActionBy(blockedEraser, "ANNIHILATE", eventId, protectedOutcome),
                         specialActionBy(otherEraser, "ANNIHILATE", eventId, unprotectedOutcome)));
         given(weaverChainSaga.blockAnnihilate(eq(GAME_ID), eq(ERA_NUMBER), eq(eventId), any(UUID.class)))
@@ -3779,8 +3770,7 @@ class ReplayRoundActionsCommandHandlerTest {
                         outcome(trailing, 33),
                         outcome(UUID.randomUUID(), 33),
                         outcome(UUID.randomUUID(), 34)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialAction("ANNIHILATE", eventId, trailing)));
+        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, trailing)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3796,8 +3786,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId))
                 .willReturn(drafted(
                         eventId, outcome(tied, 40), outcome(UUID.randomUUID(), 40), outcome(UUID.randomUUID(), 20)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialAction("ANNIHILATE", eventId, tied)));
+        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, tied)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3816,8 +3805,7 @@ class ReplayRoundActionsCommandHandlerTest {
                         new Outcome(erased, "outcome", 60, false, true),
                         outcome(UUID.randomUUID(), 20),
                         outcome(UUID.randomUUID(), 20)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialAction("ANNIHILATE", eventId, erased)));
+        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, erased)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3840,8 +3828,7 @@ class ReplayRoundActionsCommandHandlerTest {
                                 new Outcome(UUID.randomUUID(), "erased-b", 30, false, true),
                                 new Outcome(UUID.randomUUID(), "erased-c", 20, false, true)))));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialActionBy(player, "ANNIHILATE", eventId, lastLive)));
+        givenRound(ROUND_NUMBER, List.of(specialActionBy(player, "ANNIHILATE", eventId, lastLive)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3871,8 +3858,7 @@ class ReplayRoundActionsCommandHandlerTest {
                                 new Outcome(UUID.randomUUID(), "other", 30),
                                 new Outcome(UUID.randomUUID(), "erased", 20, false, true)))));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialAction("ANNIHILATE", eventId, target)));
+        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, target)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3896,8 +3882,7 @@ class ReplayRoundActionsCommandHandlerTest {
                                 new Outcome(UUID.randomUUID(), "live-b", 30),
                                 new Outcome(UUID.randomUUID(), "live-c", 20)))));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialAction("ANNIHILATE", eventId, erased)));
+        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, erased)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3925,8 +3910,7 @@ class ReplayRoundActionsCommandHandlerTest {
             var arrival = List.of(
                     specialActionBy(leaderPlayer, "ANNIHILATE", eventId, leader),
                     specialActionBy(trailingPlayer, "ANNIHILATE", eventId, trailing));
-            given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                    .willReturn(leaderFirst ? arrival : arrival.reversed());
+            givenRound(ROUND_NUMBER, leaderFirst ? arrival : arrival.reversed());
 
             handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3944,10 +3928,11 @@ class ReplayRoundActionsCommandHandlerTest {
     void replay_nullifiedAnnihilate_reportsNoResolution() {
         var eventId = UUID.randomUUID();
         var annihilatingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialActionBy(annihilatingPlayer, "ANNIHILATE", eventId, UUID.randomUUID()),
-                        nullifyTargets(UUID.randomUUID(), List.of(annihilatingPlayer))));
+                        nullifySpecials(UUID.randomUUID(), List.of(annihilatingPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -3970,8 +3955,9 @@ class ReplayRoundActionsCommandHandlerTest {
                                 new Outcome(second, "second", 30),
                                 new Outcome(UUID.randomUUID(), "erased", 20, false, true)))));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialActionBy(firstPlayer, "ANNIHILATE", eventId, first),
                         specialActionBy(secondPlayer, "ANNIHILATE", eventId, second)));
 
@@ -3999,8 +3985,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId))
                 .willReturn(drafted(
                         eventId, outcome(target, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialActionBy(player, "CASCADE", eventId, target)));
+        givenRound(ROUND_NUMBER, List.of(specialActionBy(player, "CASCADE", eventId, target)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -4012,15 +3997,13 @@ class ReplayRoundActionsCommandHandlerTest {
     @Test
     void replay_cascadeMissingTargetCoordinate_rejectedInsteadOfSilentlySkipped() {
         var player = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(specialActionBy(player, "CASCADE", null, null)));
+        givenRound(ROUND_NUMBER, List.of(specialActionBy(player, "CASCADE", null, null)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         then(cascadeCarryForward).should(never()).arm(any(), anyInt(), any(), any(), any());
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        var rejected = (SpecialRejectedEvent) captor.getValue().payload();
+        var rejected =
+                (SpecialRejectedEvent) effectsBeforeSettlement(1).getFirst().payload();
         assertThat(rejected.specialAction()).isEqualTo("CASCADE");
         assertThat(rejected.playerId()).isEqualTo(player);
         assertThat(rejected.reason()).isEqualTo("MISSING_COORDINATE");
@@ -4032,10 +4015,11 @@ class ReplayRoundActionsCommandHandlerTest {
         var target = UUID.randomUUID();
         var cascadingPlayer = UUID.randomUUID();
         var nullifyingPlayer = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         specialActionBy(cascadingPlayer, "CASCADE", eventId, target),
-                        nullifyTargets(nullifyingPlayer, List.of(cascadingPlayer))));
+                        nullifySpecials(nullifyingPlayer, List.of(cascadingPlayer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -4043,7 +4027,7 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void replay_invalidProbabilitySum_publishesResolutionFailed() {
+    void invalidProbabilityTotalCannotAcknowledgeAPlan() {
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
@@ -4054,17 +4038,13 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("PUSH", eventId, null, a)));
+        givenRound(ROUND_NUMBER, List.of(cardPlayed("PUSH", eventId, null, a)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        var failed = (ResolutionFailed) captor.getValue().payload();
-        assertThat(failed.gameId()).isEqualTo(GAME_ID);
-        assertThat(failed.eraNumber()).isEqualTo(ERA_NUMBER);
-        assertThat(failed.affectedEventId()).isEqualTo(eventId);
+        assertThatThrownBy(() -> handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Invalid probability total");
+        then(publisher).should(never()).publish(any());
+        then(handoffs).should(never()).save(any(), any());
     }
 
     @Test
@@ -4091,10 +4071,9 @@ class ReplayRoundActionsCommandHandlerTest {
             var stalledEvent = drafted(stalledEventId, outcome(a, 34), outcome(b, 33), outcome(c, 33));
             given(futureEvents.findById(eventId)).willReturn(futureEvent);
             given(futureEvents.findById(stalledEventId)).willReturn(stalledEvent);
-            given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                    .willReturn(order.stream()
-                            .map(index -> actions.get(index).get())
-                            .toList());
+            givenRound(
+                    ROUND_NUMBER,
+                    order.stream().map(index -> actions.get(index).get()).toList());
 
             handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -4116,14 +4095,13 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(cardPlayed("PUSH", eventId, null, b), cardPlayed("COLLIDE", eventId, a, b)));
+        givenRound(ROUND_NUMBER, List.of(cardPlayed("PUSH", eventId, null, b), cardPlayed("COLLIDE", eventId, a, b)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         assertThat(futureEvent.outcomes()).extracting(Outcome::probability).containsExactly(26, 60, 14);
         assertThat(futureEvent.collidedPairs()).isEmpty();
-        then(publisher).should(never()).publish(any());
+        assertOnlySettlement();
     }
 
     @Test
@@ -4139,13 +4117,12 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(bandRules.bandLowMax()).willReturn(30);
         given(bandRules.bandMediumMax()).willReturn(60);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 2)).willReturn(List.of());
+        givenRound(2, List.of());
 
         replayAfterEarlierRounds(2);
 
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        var payload = (AdjustedBandsPublished) captor.getValue().payload();
+        var payload =
+                (AdjustedBandsPublished) effectsBeforeSettlement(1).getFirst().payload();
         assertThat(payload.gameId()).isEqualTo(GAME_ID);
         assertThat(payload.eraNumber()).isEqualTo(ERA_NUMBER);
         assertThat(payload.eventStates()).hasSize(1);
@@ -4177,13 +4154,12 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(stalledEventId)).willReturn(stalledEvent);
         given(bandRules.bandLowMax()).willReturn(30);
         given(bandRules.bandMediumMax()).willReturn(60);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 2)).willReturn(List.of());
+        givenRound(2, List.of());
 
         replayAfterEarlierRounds(2);
 
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        var payload = (AdjustedBandsPublished) captor.getValue().payload();
+        var payload =
+                (AdjustedBandsPublished) effectsBeforeSettlement(1).getFirst().payload();
         assertThat(payload.eventStates())
                 .extracting(AdjustedBandsPublished.EventState::eventId)
                 .containsExactly(activeEventId);
@@ -4191,22 +4167,22 @@ class ReplayRoundActionsCommandHandlerTest {
 
     @Test
     void replay_round1_doesNotPublishBandedProbability() {
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(List.of());
+        givenRound(ROUND_NUMBER, List.of());
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         then(eraIndex).should(never()).findByGameIdAndEraNumber(any(), anyInt());
-        then(publisher).should(never()).publish(any());
+        assertOnlySettlement();
     }
 
     @Test
     void replay_round3_doesNotPublishBandedProbability() {
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, 3)).willReturn(List.of());
+        givenRound(3, List.of());
 
         replayAfterEarlierRounds(3);
 
         then(eraIndex).should(never()).findByGameIdAndEraNumber(any(), anyInt());
-        then(publisher).should(never()).publish(any());
+        assertOnlySettlement();
     }
 
     @Test
@@ -4216,8 +4192,7 @@ class ReplayRoundActionsCommandHandlerTest {
         var event2 = UUID.randomUUID();
         given(futureEvents.findById(event1)).willReturn(drafted(event1, outcome(UUID.randomUUID(), 100)));
         given(futureEvents.findById(event2)).willReturn(drafted(event2, outcome(UUID.randomUUID(), 100)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(scanListMode(player, CardGrade.II, List.of(event1, event2))));
+        givenRound(ROUND_NUMBER, List.of(scanListMode(player, CardGrade.II, List.of(event1, event2))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -4236,8 +4211,8 @@ class ReplayRoundActionsCommandHandlerTest {
         var stalledEvent = drafted(stalledEventId, outcome(UUID.randomUUID(), 100));
         stalledEvent.markStalled();
         given(futureEvents.findById(stalledEventId)).willReturn(stalledEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(scanListMode(player, CardGrade.III, List.of(active1, active2, stalledEventId))));
+        givenRound(
+                ROUND_NUMBER, List.of(scanListMode(player, CardGrade.III, List.of(active1, active2, stalledEventId))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -4252,9 +4227,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var eventId = UUID.randomUUID();
         var futureEvent = drafted(eventId, outcome(UUID.randomUUID(), 100));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
-                        cardPlayed("STALL", eventId, null, null), scanListMode(player, CardGrade.I, List.of(eventId))));
+        givenRound(
+                ROUND_NUMBER,
+                List.of(cardPlayed("STALL", eventId, null, null), scanListMode(player, CardGrade.I, List.of(eventId))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -4266,8 +4241,9 @@ class ReplayRoundActionsCommandHandlerTest {
     void replay_nullifyCancelsScan_createsNoEntitlement() {
         var scanningPlayer = UUID.randomUUID();
         var eventId = UUID.randomUUID();
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         scanListMode(scanningPlayer, CardGrade.I, List.of(eventId)),
                         nullifyTargets(UUID.randomUUID(), List.of(scanningPlayer))));
 
@@ -4287,13 +4263,12 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(scanEntitlements.findByGameAndEra(GAME_ID, ERA_NUMBER))
                 .willReturn(List.of(new ScanEntitlement(player, eventId)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(List.of());
+        givenRound(ROUND_NUMBER, List.of());
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        var revealed = (ProbabilityStateRevealed) captor.getValue().payload();
+        var revealed =
+                (ProbabilityStateRevealed) effectsBeforeSettlement(1).getFirst().payload();
         assertThat(revealed.gameId()).isEqualTo(GAME_ID);
         assertThat(revealed.eraNumber()).isEqualTo(ERA_NUMBER);
         assertThat(revealed.roundNumber()).isEqualTo(ROUND_NUMBER);
@@ -4315,11 +4290,11 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         given(scanEntitlements.findByGameAndEra(GAME_ID, ERA_NUMBER))
                 .willReturn(List.of(new ScanEntitlement(player, eventId)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(List.of());
+        givenRound(ROUND_NUMBER, List.of());
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
-        then(publisher).should(never()).publish(any());
+        assertOnlySettlement();
     }
 
     @Test
@@ -4332,13 +4307,11 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventB)).willReturn(drafted(eventB, outcome(UUID.randomUUID(), 100)));
         given(scanEntitlements.findByGameAndEra(GAME_ID, ERA_NUMBER))
                 .willReturn(List.of(new ScanEntitlement(playerA, eventA), new ScanEntitlement(playerB, eventB)));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER)).willReturn(List.of());
+        givenRound(ROUND_NUMBER, List.of());
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should(times(2)).publish(captor.capture());
-        var revealed = captor.getAllValues().stream()
+        var revealed = effectsBeforeSettlement(2).stream()
                 .map(e -> (ProbabilityStateRevealed) e.payload())
                 .toList();
         assertThat(revealed)
@@ -4359,8 +4332,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(
+        givenRound(
+                ROUND_NUMBER,
+                List.of(
                         cardPlayed("PUSH", unknownEventId, null, UUID.randomUUID()),
                         cardPlayed("PUSH", knownEventId, null, a)));
 
@@ -4377,8 +4351,7 @@ class ReplayRoundActionsCommandHandlerTest {
         var unknownEventId = UUID.randomUUID();
         given(futureEvents.findById(knownEventId)).willReturn(drafted(knownEventId, outcome(UUID.randomUUID(), 100)));
         given(futureEvents.findById(unknownEventId)).willThrow(new FutureEventNotFoundException(unknownEventId));
-        given(buffer.findByRound(GAME_ID, ERA_NUMBER, ROUND_NUMBER))
-                .willReturn(List.of(scanListMode(player, CardGrade.II, List.of(knownEventId, unknownEventId))));
+        givenRound(ROUND_NUMBER, List.of(scanListMode(player, CardGrade.II, List.of(knownEventId, unknownEventId))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
@@ -4527,6 +4500,14 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     private static BufferedAction nullifyTargets(UUID playerId, List<UUID> targets) {
+        return nullifyTargets(playerId, targets, ActionKind.CARD_PLAYED);
+    }
+
+    private static BufferedAction nullifySpecials(UUID playerId, List<UUID> targets) {
+        return nullifyTargets(playerId, targets, ActionKind.SPECIAL_ACTION_PLAYED);
+    }
+
+    private static BufferedAction nullifyTargets(UUID playerId, List<UUID> targets, ActionKind kind) {
         return new BufferedAction(
                 ActionKind.CARD_PLAYED,
                 "NULLIFY",
@@ -4538,7 +4519,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 null,
                 null,
                 null,
-                targets,
+                targets.stream().map(target -> new SlotTarget(target, kind)).toList(),
                 targets.size() == 1 ? CardGrade.I : CardGrade.II,
                 UUID.randomUUID());
     }

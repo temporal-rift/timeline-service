@@ -6,7 +6,6 @@ import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -37,6 +36,9 @@ class ParadoxResolutionForceCascadeIT {
 
     @Autowired
     KafkaTemplate<Object, Object> kafkaTemplate;
+
+    @Autowired
+    GameEventsTestPublisher rounds;
 
     @Autowired
     TimelineEventsTestCollector collector;
@@ -293,18 +295,7 @@ class ParadoxResolutionForceCascadeIT {
             String cardType,
             UUID sourceOutcomeId,
             UUID targetOutcomeId) {
-        var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", 1);
-        payload.put("playerId", UUID.randomUUID());
-        payload.put("cardInstanceId", UUID.randomUUID());
-        payload.put("cardType", cardType);
-        payload.put("grade", "II");
-        payload.put("targetEventId", targetEventId);
-        payload.put("sourceOutcomeId", sourceOutcomeId);
-        payload.put("targetOutcomeId", targetOutcomeId);
-        publish(gameId, "CardPlayed", payload);
+        rounds.cardPlayed(gameId, eraNumber, targetEventId, cardType, sourceOutcomeId, targetOutcomeId);
     }
 
     private void awaitFutureEventsIndexed(UUID gameId, int eraNumber, int expectedCount) {
@@ -382,43 +373,15 @@ class ParadoxResolutionForceCascadeIT {
 
     private void publishSpecialActionPlayed(
             UUID gameId, int eraNumber, UUID targetEventId, String specialAction, UUID targetOutcomeId) {
-        var payload = new HashMap<String, Object>();
-        payload.put("gameId", gameId);
-        payload.put("eraNumber", eraNumber);
-        payload.put("roundNumber", 1);
-        payload.put("playerId", UUID.randomUUID());
-        payload.put("faction", "ERASERS");
-        payload.put("specialAction", specialAction);
-        payload.put("targetEventId", targetEventId);
-        payload.put("targetOutcomeId", targetOutcomeId);
-        payload.put("targetPlayerId", null);
-        publish(gameId, "SpecialActionPlayed", payload);
+        rounds.specialActionPlayed(gameId, eraNumber, targetEventId, specialAction, targetOutcomeId);
     }
 
     private void publishResolutionStarted(UUID gameId, int eraNumber, UUID eventId) {
         publish(gameId, "ResolutionStarted", Map.of("gameId", gameId, "eraNumber", eraNumber), eventId);
     }
 
-    /**
-     * the round-action ordering design: {@code CardPlayed}/{@code SpecialActionPlayed} are now
-     * buffered, not applied immediately — a round's effects only take place once its {@code ActionRoundClosed}
-     * triggers the priority-ordered replay.
-     */
     private void publishActionRoundClosed(UUID gameId, int eraNumber, int roundNumber) {
-        publish(
-                gameId,
-                "ActionRoundClosed",
-                Map.of(
-                        "gameId",
-                        gameId,
-                        "eraNumber",
-                        eraNumber,
-                        "roundNumber",
-                        roundNumber,
-                        "closedReason",
-                        "ALL_SUBMITTED",
-                        "totalActions",
-                        1));
+        rounds.actionRoundClosed(gameId, eraNumber, roundNumber);
     }
 
     private void publish(UUID gameId, String eventType, Object payload) {

@@ -15,16 +15,6 @@ interface RoundGameJpaRepository extends Repository<RoundGameEntity, UUID> {
     @Modifying
     @Transactional
     @Query(value = """
-            INSERT INTO round_game_state(game_id,two_slot) VALUES (:gameId,true)
-            ON CONFLICT(game_id) DO UPDATE SET two_slot=true
-            """, nativeQuery = true)
-    void selectTwoSlot(UUID gameId);
-
-    boolean existsByGameIdAndTwoSlotTrue(UUID gameId);
-
-    @Modifying
-    @Transactional
-    @Query(value = """
             INSERT INTO round_game_state(game_id,retired_through) VALUES (:gameId,:eraNumber)
             ON CONFLICT(game_id) DO UPDATE
             SET retired_through=GREATEST(round_game_state.retired_through,excluded.retired_through)

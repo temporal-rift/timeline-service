@@ -15,10 +15,10 @@ import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation;
 import io.github.temporalrift.timeline.domain.event.ObjectiveEvaluation.Reason;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution.TerminalState;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.BufferedAction;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 
 /** Read the restricted commitments independently of the evaluators before publishing the era. */

@@ -21,12 +21,13 @@ import io.github.temporalrift.asyncapi.roundresolutionevents.GeneratedChannelCon
 import io.github.temporalrift.asyncapi.roundresolutionevents.GeneratedChannelContract.Slot;
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ActionKind;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.BufferedAction;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.ForesightMode;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort.Reservation;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ActionKind;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.BufferedAction;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.ForesightMode;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Reservation;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.SlotTarget;
 
 @Component
 class FrozenRoundKafkaConsumer {
@@ -78,12 +79,42 @@ class FrozenRoundKafkaConsumer {
         for (RoundSlotTarget target : payload.cancelledSlots()) {
             if (target == null
                     || !players.contains(target.playerId())
-                    || (target.slot() != Slot.CARD && target.slot() != Slot.SPECIAL)) {
+                    || (target.slot() != Slot.CARD && target.slot() != Slot.SPECIAL)
+                    || !cancelled.add(slotId(target.playerId(), target.slot()))) {
                 throw new IllegalArgumentException("Invalid cancellation target");
             }
-            cancelled.add(slotId(target.playerId(), target.slot()));
+        }
+        if (!cancelled.equals(FrozenRound.cancellationsFor(actions))) {
+            throw new IllegalArgumentException("Cancellation mask does not match frozen slots");
         }
         return new FrozenRound(actions, cancelled);
+    }
+
+    private static List<SlotTarget> nullifyTargets(GeneratedChannelContract.RoundPlanCard card) {
+        var targets = card.nullifyTargets();
+        if (card.cardType() != GeneratedChannelContract.CardType.NULLIFY) {
+            if (targets != null) {
+                throw new IllegalArgumentException("Only Nullify can select slots");
+            }
+            return List.of();
+        }
+        if (targets == null || targets.isEmpty()) {
+            throw new IllegalArgumentException("Missing Nullify targets");
+        }
+        return targets.stream().map(FrozenRoundKafkaConsumer::slotTarget).toList();
+    }
+
+    private static SlotTarget slotTarget(RoundSlotTarget target) {
+        if (target == null || target.playerId() == null || target.slot() == null) {
+            throw new IllegalArgumentException("Missing Nullify slot");
+        }
+        return new SlotTarget(
+                target.playerId(),
+                switch (target.slot()) {
+                    case CARD -> ActionKind.CARD_PLAYED;
+                    case SPECIAL -> ActionKind.SPECIAL_ACTION_PLAYED;
+                    default -> throw new IllegalArgumentException("Unknown Nullify slot");
+                });
     }
 
     private static void appendActions(FrozenRoundPlan plan, List<BufferedAction> actions) {
@@ -110,7 +141,7 @@ class FrozenRoundKafkaConsumer {
                     card.sourceOutcomeId(),
                     card.targetOutcomeId(),
                     card.targetPlayerId(),
-                    null,
+                    nullifyTargets(card),
                     CardGrade.valueOf(card.grade().name()),
                     slotId(player, Slot.CARD)));
         }

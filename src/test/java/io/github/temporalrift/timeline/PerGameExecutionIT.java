@@ -451,10 +451,6 @@ class PerGameExecutionIT {
                 gameId, 1, futureEventId, UUID.randomUUID(), 35, target, 40, UUID.randomUUID(), 25);
         awaitIndexed(gameId);
         gameEvents.cardPlayed(gameId, 1, futureEventId, "PUSH", "II", null, target);
-        await().atMost(Duration.ofSeconds(30))
-                .until(() -> jdbcTemplate.queryForObject(
-                                "SELECT count(*) FROM round_action_buffer WHERE game_id = ?", Integer.class, gameId)
-                        > 0);
         gameEvents.actionRoundClosed(gameId, 1, 1);
         gameEvents.actionRoundClosed(gameId, 1, 2);
         gameEvents.actionRoundClosed(gameId, 1, 3);

@@ -29,18 +29,8 @@
     <!-- Membership: participation + faction carried by FactionAssigned -->
     <include file="db/changelog/membership/001-create-game-membership.xml"/>
 
-    <!--
-        Round-scoped card-modifier coordination state (AMPLIFY/NULLIFY/REDIRECT). Superseded by
-        round_action_buffer below — left in place, unwritten, rather than dropped.
-    -->
-    <include file="db/changelog/roundeffect/001-create-round-last-card.xml"/>
-    <include file="db/changelog/roundeffect/002-create-round-amplify-pending.xml"/>
-    <include file="db/changelog/roundeffect/003-create-round-event-last-shift.xml"/>
-    <include file="db/changelog/roundeffect/004-create-round-pending-corrupt.xml"/>
-    <include file="db/changelog/roundeffect/005-create-round-card-by-player.xml"/>
-
-    <!-- Round-scoped buffer of not-yet-applied actions, replayed in priority order at ActionRoundClosed -->
-    <include file="db/changelog/roundeffect/006-create-round-action-buffer.xml"/>
+    <!-- Durable correlation of public closes and private round plans -->
+    <include file="db/changelog/roundeffect/006-create-round-handoff.xml"/>
 
     <!-- ParadoxResolutionSaga state -->
     <include file="db/changelog/paradoxresolution/001-create-paradox-resolution-phase.xml"/>

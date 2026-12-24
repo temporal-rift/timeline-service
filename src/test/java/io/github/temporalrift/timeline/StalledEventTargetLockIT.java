@@ -5,7 +5,6 @@ import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -86,7 +85,8 @@ class StalledEventTargetLockIT {
                                             roundClosedId))
                                     .isZero();
                             assertThat(jdbcTemplate.queryForObject(
-                                            "SELECT COUNT(*) FROM round_action_buffer WHERE game_id = ?",
+                                            "SELECT COUNT(*) FROM round_handoff WHERE game_id = ? "
+                                                    + "AND state::jsonb->>'settled' = 'true'",
                                             Integer.class,
                                             gameId))
                                     .isZero();
@@ -130,25 +130,6 @@ class StalledEventTargetLockIT {
     }
 
     private void publishRoundTwoSpecial(UUID gameId, UUID eventId, UUID outcomeId, String special) {
-        publisher.publish(
-                gameId,
-                "SpecialActionPlayed",
-                Map.of(
-                        "gameId",
-                        gameId,
-                        "eraNumber",
-                        1,
-                        "roundNumber",
-                        2,
-                        "playerId",
-                        UUID.randomUUID(),
-                        "faction",
-                        "ERASERS",
-                        "specialAction",
-                        special,
-                        "targetEventId",
-                        eventId,
-                        "targetOutcomeId",
-                        outcomeId));
+        publisher.specialActionPlayed(gameId, 1, 2, eventId, special, outcomeId);
     }
 }

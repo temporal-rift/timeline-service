@@ -11,7 +11,6 @@ final class TableNames {
     static final String GAME_MEMBERSHIP = "game_membership";
     static final String PARADOX_RESOLUTION_PHASE = "paradox_resolution_phase";
     static final String PROCESSED_EVENTS = "processed_events";
-    static final String ROUND_ACTION_BUFFER = "round_action_buffer";
     static final String SCAN_ENTITLEMENT = "scan_entitlement";
     static final String WEAVER_CHAIN_SAGA = "weaver_chain_saga";
     static final String SIMULATION_EXECUTION = "simulation_execution";

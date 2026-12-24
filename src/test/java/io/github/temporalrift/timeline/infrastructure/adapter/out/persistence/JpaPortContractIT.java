@@ -36,7 +36,6 @@ import io.github.temporalrift.timeline.contract.GameMembershipPortContract;
 import io.github.temporalrift.timeline.contract.GameplayDiscardContract;
 import io.github.temporalrift.timeline.contract.ParadoxResolutionPhaseRepositoryContract;
 import io.github.temporalrift.timeline.contract.ProcessedEventPortContract;
-import io.github.temporalrift.timeline.contract.RoundActionBufferPortContract;
 import io.github.temporalrift.timeline.contract.ScanEntitlementPortContract;
 import io.github.temporalrift.timeline.contract.SimulationRepositoriesContract;
 import io.github.temporalrift.timeline.contract.WeaverChainSagaRepositoryContract;
@@ -54,7 +53,6 @@ import io.github.temporalrift.timeline.domain.port.out.GameMembershipPort;
 import io.github.temporalrift.timeline.domain.port.out.GameplayDiscard;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionPhaseRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
-import io.github.temporalrift.timeline.domain.port.out.RoundActionBufferPort;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
 import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
 import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
@@ -74,7 +72,6 @@ import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
     JpaGameMembershipAdapter.class,
     JpaParadoxResolutionPhaseAdapter.class,
     JpaProcessedEventAdapter.class,
-    JpaRoundActionBufferAdapter.class,
     JpaScanEntitlementAdapter.class,
     JpaWeaverPublicationStore.class,
     JpaWeaverChainSagaAdapter.class,
@@ -97,7 +94,6 @@ class JpaPortContractIT
                 GameplayDiscardContract,
                 ParadoxResolutionPhaseRepositoryContract,
                 ProcessedEventPortContract,
-                RoundActionBufferPortContract,
                 ScanEntitlementPortContract,
                 SimulationRepositoriesContract,
                 WeaverChainSagaRepositoryContract,
@@ -139,9 +135,6 @@ class JpaPortContractIT
 
     @Autowired
     GameplayDiscard gameplayDiscard;
-
-    @Autowired
-    RoundActionBufferPort actionBuffer;
 
     @Autowired
     ScanEntitlementPort scanEntitlements;
@@ -299,11 +292,6 @@ class JpaPortContractIT
     @Override
     public ProcessedEventPort processedEvents() {
         return processedEvents;
-    }
-
-    @Override
-    public RoundActionBufferPort actionBuffer() {
-        return actionBuffer;
     }
 
     @Override

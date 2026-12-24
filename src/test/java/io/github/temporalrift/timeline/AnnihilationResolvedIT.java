@@ -5,6 +5,7 @@ import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -23,6 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Coordinate;
+import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.FrozenRound;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort.Handoff;
 
 /** The era barrier identifies each committed Annihilate result, including after replay recovery. */
@@ -73,9 +75,13 @@ class AnnihilationResolvedIT {
         publisher.actionRoundClosed(game, 1, 2);
         var request = UUID.randomUUID();
         publisher.resolutionStarted(game, 1, request);
-        await().atMost(Duration.ofSeconds(30))
-                .untilAsserted(() -> assertThat(handoffs.lock(last))
-                        .isEqualTo(Handoff.EMPTY.close().requestResolution()));
+        var empty = new FrozenRound(List.of(), Set.of());
+        replay.receive(new Coordinate(game, 1, 1), empty);
+        var waiting = Handoff.EMPTY.receive(empty).close().requestResolution();
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+            assertThat(handoffs.lock(last)).isEqualTo(waiting);
+            assertThat(handoffs.lock(new Coordinate(game, 1, 2)).ready()).isTrue();
+        });
         assertThat(collector.eventTypesFor(game)).doesNotContain(ANNIHILATION_RESOLVED, ERA_RESOLUTION_COMPLETED);
         int before = publicationCount(game);
 
@@ -84,15 +90,10 @@ class AnnihilationResolvedIT {
             assertThat(handoffs.lock(last).settled()).isTrue();
             status.setRollbackOnly();
         });
-        assertThat(handoffs.lock(last)).isEqualTo(Handoff.EMPTY.close().requestResolution());
+        assertThat(handoffs.lock(last)).isEqualTo(waiting);
         assertThat(publicationCount(game)).isEqualTo(before);
         for (int round = 1; round <= 3; round++) {
-            assertThat(jdbcTemplate.queryForObject(
-                            "SELECT COUNT(*) FROM processed_events WHERE event_id = ? AND consumer = ?",
-                            Integer.class,
-                            new Coordinate(game, 1, round).replayId(),
-                            Coordinate.REPLAY_CONSUMER))
-                    .isZero();
+            assertThat(handoffs.lock(new Coordinate(game, 1, round)).settled()).isFalse();
         }
 
         var other = UUID.randomUUID();
@@ -128,7 +129,7 @@ class AnnihilationResolvedIT {
         assertThat(closure.payload())
                 .containsEntry("actionFactEventIds", List.of(id))
                 .containsEntry("mimicCopyEventIds", List.of());
-        assertThat(handoffs.lock(last)).isEqualTo(Handoff.PROCESSED.requestResolution());
+        assertThat(handoffs.lock(last)).isEqualTo(waiting.finish());
     }
 
     private int publicationCount(UUID game) {
@@ -147,13 +148,19 @@ class AnnihilationResolvedIT {
         var last = new Coordinate(game, 1, 3);
         await().atMost(Duration.ofSeconds(30))
                 .untilAsserted(() -> assertThat(handoffs.lock(last)).isEqualTo(Handoff.EMPTY.requestResolution()));
-        assertThat(handoffs.lock(new Coordinate(game, 1, 2))).isEqualTo(Handoff.PROCESSED);
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(
+                                handoffs.lock(new Coordinate(game, 1, 2)).settled())
+                        .isTrue());
+        var empty = new FrozenRound(List.of(), Set.of());
+        replay.receive(last, empty);
         assertThat(collector.eventTypesFor(game)).doesNotContain(ERA_RESOLUTION_COMPLETED);
         raceRedeliveries(game, 3);
         await().atMost(Duration.ofSeconds(30))
                 .untilAsserted(
                         () -> assertThat(collector.eventTypesFor(game)).containsOnlyOnce(ERA_RESOLUTION_COMPLETED));
-        assertThat(handoffs.lock(last)).isEqualTo(Handoff.PROCESSED.requestResolution());
+        assertThat(handoffs.lock(last))
+                .isEqualTo(Handoff.EMPTY.close().receive(empty).finish().requestResolution());
         assertThat(jdbcTemplate.queryForObject(
                         "SELECT COUNT(*) FROM outbox_record WHERE record_key = ? "
                                 + "AND payload::jsonb->'headers'->>'eventType' = ?",
