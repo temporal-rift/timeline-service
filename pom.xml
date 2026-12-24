@@ -385,7 +385,19 @@
             <id>outbox-pilot</id>
             <properties>
                 <pilot.modulith.version>2.2.0</pilot.modulith.version>
+                <pilot.namastack.version>2.1.0</pilot.namastack.version>
             </properties>
+            <dependencyManagement>
+                <dependencies>
+                    <dependency>
+                        <groupId>io.namastack</groupId>
+                        <artifactId>namastack-outbox-bom</artifactId>
+                        <version>${pilot.namastack.version}</version>
+                        <type>pom</type>
+                        <scope>import</scope>
+                    </dependency>
+                </dependencies>
+            </dependencyManagement>
             <dependencies>
                 <dependency>
                     <groupId>org.springframework.modulith</groupId>
