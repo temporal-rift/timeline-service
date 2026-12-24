@@ -20,6 +20,7 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Ca
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnFutureEvent;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.EventsDrawnPayload;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPayload;
+import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPlayer;
 import io.github.temporalrift.timeline.application.command.ConnectionSettlement;
 import io.github.temporalrift.timeline.application.command.ProphetWriting;
 import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
@@ -102,7 +103,7 @@ class EventsDrawnGameEventHandler {
                                 new ObjectiveRules(
                                         game.objectiveMarkRules().maxEras(),
                                         game.players().stream()
-                                                .map(player -> player.playerId())
+                                                .map(GameStartedPlayer::playerId)
                                                 .toList()));
                     }
                 });

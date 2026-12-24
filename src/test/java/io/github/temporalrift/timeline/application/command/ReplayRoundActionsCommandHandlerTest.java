@@ -811,6 +811,45 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
+    void objectiveMimicSkipsOwnCardsCancelledTransfersAndZeroGain() {
+        var id = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        var source = UUID.randomUUID();
+        var actor = UUID.randomUUID();
+        var ally = UUID.randomUUID();
+        var blocked = UUID.randomUUID();
+        var event = drafted(id, outcome(target, 40), outcome(source, 30), outcome(UUID.randomUUID(), 30));
+        event.sealOutcome(source);
+        var key = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(
+                        GAME_ID, ERA_NUMBER, List.of(EraOpeningPublished.Event.snapshot(event)))));
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of())));
+        given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
+        given(handoffs.lock(new Coordinate(GAME_ID, ERA_NUMBER, 2))).willReturn(Handoff.EMPTY);
+        given(futureEvents.findById(id)).willReturn(event);
+        given(rules.pushShift(CardGrade.I)).willReturn(10);
+        given(rules.swingShift(CardGrade.I)).willReturn(10);
+        given(eraIndex.objectiveRules(GAME_ID))
+                .willReturn(Optional.of(new FutureEventEraIndexPort.ObjectiveRules(5, List.of(actor, ally, blocked))));
+        var swing = cardPlayedByGraded(blocked, "SWING", CardGrade.I, id, source, target);
+        var own = cardPlayedByGraded(actor, "PUSH", CardGrade.I, id, null, target);
+        var cancelled = cardPlayedByGraded(ally, "PUSH", CardGrade.I, id, null, target);
+        handler.receive(
+                key,
+                new FrozenRound(
+                        List.of(own, cancelled, mimic(actor, id, target), swing), Set.of(cancelled.envelopeEventId())));
+
+        assertThat(probabilityOf(event, target)).isEqualTo(50);
+        then(publisher)
+                .should()
+                .publish(argThat(message -> message.payload()
+                        .equals(new MimicCopyResolved(GAME_ID, ERA_NUMBER, 1, actor, id, target, false, false))));
+    }
+
+    @Test
     void objectiveMimicBreaksEqualEffectiveGainsByOriginalSeatInsteadOfPlayerId() {
         var id = UUID.randomUUID();
         var target = UUID.randomUUID();
