@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -38,23 +39,19 @@ class JpaFutureEventRepositoryTest {
     private final Outcome winner = new Outcome(UUID.randomUUID(), "winner", 100);
 
     @Test
-    void outcomeAppliedStoredBeforeTheList_replaysWithAnEmptyList() {
+    void rejectsOutcomeAppliedWithoutErasureEvidence() {
         var template = """
                 {"gameId":"%s","eraNumber":1,"eventId":"%s","winningOutcomeId":"%s",\
                 "finalOutcomes":[{"outcomeId":"%s","description":"winner","probability":100,\
                 "sealed":false,"annihilated":false}]}""";
         var winnerId = winner.outcomeId();
-        var legacyPayload = template.formatted(UUID.randomUUID(), eventId, winnerId, winnerId);
+        var incompletePayload = template.formatted(UUID.randomUUID(), eventId, winnerId, winnerId);
         given(eventStore.readStream(eventId))
                 .willReturn(List.of(
                         stored("FutureEventDrafted", serialized(new FutureEventDrafted(eventId, List.of(winner))), 0),
-                        stored("OutcomeApplied", legacyPayload, 1)));
+                        stored("OutcomeApplied", incompletePayload, 1)));
 
-        var event = repository.findById(eventId);
-
-        assertThat(event.resolved()).isTrue();
-        assertThat(objectMapper.readValue(legacyPayload, OutcomeApplied.class).consequentialErasures())
-                .isEmpty();
+        assertThatThrownBy(() -> repository.findById(eventId)).isInstanceOf(tools.jackson.core.JacksonException.class);
     }
 
     @Test

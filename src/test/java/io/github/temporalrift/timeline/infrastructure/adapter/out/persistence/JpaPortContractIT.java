@@ -179,44 +179,21 @@ class JpaPortContractIT
     }
 
     @Test
-    void cutoverRequiresACompleteDrainInBothDirections() throws IOException {
+    void failedPublicationBlocksDrainUntilCompleted() throws IOException {
         var guard = new ClassPathResource("operations/relay-drained.sql").getContentAsString(StandardCharsets.UTF_8);
         jdbcTemplate.execute(guard);
-        try {
-            jdbcTemplate.execute("CREATE TABLE outbox_events(status text)");
-            // Both index names must coexist in the same schema during a drained upgrade.
-            jdbcTemplate.execute("CREATE INDEX ix_outbox_unfinished ON outbox_events(status)");
-            assertThat(jdbcTemplate.queryForObject("""
-                    SELECT tablename FROM pg_indexes WHERE schemaname = current_schema()
-                    AND indexname = 'ix_outbox_record_unfinished'
-                    """, String.class)).isEqualTo("outbox_record");
-            jdbcTemplate.execute("CREATE TABLE outbox_delivery_claim(event_id uuid)");
-            jdbcTemplate.update("INSERT INTO outbox_events VALUES ('PENDING')");
-            assertThatThrownBy(() -> jdbcTemplate.execute(guard))
-                    .rootCause()
-                    .hasMessageContaining("Legacy publications");
-            jdbcTemplate.update("UPDATE outbox_events SET status='SENT'");
-            jdbcTemplate.update("INSERT INTO outbox_delivery_claim VALUES (gen_random_uuid())");
-            assertThatThrownBy(() -> jdbcTemplate.execute(guard))
-                    .rootCause()
-                    .hasMessageContaining("Legacy delivery claims");
-            jdbcTemplate.update("DELETE FROM outbox_delivery_claim");
-            jdbcTemplate.execute(guard);
-            jdbcTemplate.update("""
-                    INSERT INTO outbox_record(id,status,record_key,record_type,payload,created_at,
-                        failure_count,next_retry_at,partition_no,handler_id)
-                    VALUES ('sample','FAILED','game','sample','{}',now(),4,now(),0,'sample')
-                    """);
-            assertThat(probe.pendingPublications()).isOne();
-            assertThatThrownBy(() -> jdbcTemplate.execute(guard))
-                    .rootCause()
-                    .hasMessageContaining("Namastack publications");
-            jdbcTemplate.update("UPDATE outbox_record SET status='COMPLETED', completed_at=now()");
-            jdbcTemplate.execute(guard);
-            assertThat(probe.pendingPublications()).isZero();
-        } finally {
-            jdbcTemplate.execute("DROP TABLE IF EXISTS outbox_delivery_claim, outbox_events");
-        }
+        jdbcTemplate.update("""
+                INSERT INTO outbox_record(id,status,record_key,record_type,payload,created_at,
+                    failure_count,next_retry_at,partition_no,handler_id)
+                VALUES ('sample','FAILED','game','sample','{}',now(),4,now(),0,'sample')
+                """);
+        assertThat(probe.pendingPublications()).isOne();
+        assertThatThrownBy(() -> jdbcTemplate.execute(guard))
+                .rootCause()
+                .hasMessageContaining("Namastack publications");
+        jdbcTemplate.update("UPDATE outbox_record SET status='COMPLETED', completed_at=now()");
+        jdbcTemplate.execute(guard);
+        assertThat(probe.pendingPublications()).isZero();
     }
 
     @Test

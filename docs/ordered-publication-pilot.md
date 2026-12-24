@@ -155,19 +155,6 @@ era remained unscored. Replaying the same result twice produced one three-point
 credit, matching the previous relay. Block cutover if any other consumer needs
 distinct events in a causal order that the writer does not enforce.
 
-## Cutover and rollback prerequisites
+## Operations
 
-1. Rehearse on an isolated broker. Verify that every consumer claims the
-   original event ID atomically with its effects, including after failover.
-   Check retry exhaustion, stale worker writes and checkpoint accuracy.
-   If a raw duplicate is unacceptable, retain fencing for that requirement.
-2. Pause command and event ingress and timer writers. Capture per-game counts,
-   ordered event IDs and broker offsets. Let the old relay drain. Resolve
-   expired claims and reconcile accepted IDs with broker records, separating
-   retries from unique deliveries. Abort on gaps or nonzero pending work.
-3. Stop all old publishers, fence paused instances and revoke their ability to
-   restart. Switch the writer and relay together while ingress remains paused.
-   Check the empty backlog, then resume gradually and reconcile again.
-4. For rollback, follow the [cutover procedure](../ROLLOUT.md). If draining
-   fails, keep ingress paused and recover outstanding deliveries on the
-   outgoing version before switching. Never discard failed rows.
+Follow the [drain and recovery procedure](../ROLLOUT.md) before resetting a context.

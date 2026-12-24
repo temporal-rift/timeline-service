@@ -137,15 +137,11 @@ class AnnihilationResolvedIT {
     }
 
     @Test
-    void restartedHandlerRecognizesLegacyClaimAndRacesFinalCloses() throws Exception {
+    void restartedHandlerRacesFinalClosesAfterCommittedRounds() throws Exception {
         var game = UUID.randomUUID();
         publisher.threeOutcomeEventDrawn(
                 game, 1, UUID.randomUUID(), UUID.randomUUID(), 50, UUID.randomUUID(), 30, UUID.randomUUID(), 20);
-        var first = new Coordinate(game, 1, 1);
-        jdbcTemplate.update(
-                "INSERT INTO processed_events(event_id,consumer) VALUES (?,?)",
-                first.replayId(),
-                Coordinate.REPLAY_CONSUMER);
+        publisher.actionRoundClosed(game, 1, 1);
         publisher.actionRoundClosed(game, 1, 2);
         publisher.resolutionStarted(game, 1, UUID.randomUUID());
         var last = new Coordinate(game, 1, 3);
