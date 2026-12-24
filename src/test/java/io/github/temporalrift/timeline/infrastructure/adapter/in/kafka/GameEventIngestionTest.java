@@ -83,7 +83,7 @@ class GameEventIngestionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"GameStarted", "ActionRoundPassed", "ParadoxResolutionCardsOffered"})
+    @ValueSource(strings = {"GameStarted", "RoundParticipantReady", "ParadoxResolutionCardsOffered"})
     void knownButUnhandledType_isNotCountedAsUnknown(String eventType) {
         var spec = new GameEventIngestion.Spec("FactionAssigned", "membership.faction-assigned", 1, true);
 

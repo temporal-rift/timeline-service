@@ -57,7 +57,7 @@
         <timeline-event.version>8.0.0</timeline-event.version>
         <session-event.version>9.0.0</session-event.version>
         <round-resolution-event.version>1.1.0</round-resolution-event.version>
-        <action-event.version>10.1.0</action-event.version>
+        <action-event.version>11.0.0</action-event.version>
         <chains-api.version>2.0.0</chains-api.version>
         <simulation-control-api.version>2.3.0</simulation-control-api.version>
         <archunit-junit5.version>1.5.1</archunit-junit5.version>
@@ -104,9 +104,7 @@
             <artifactId>session-event</artifactId>
             <version>${session-event.version}</version>
         </dependency>
-        <!-- Spec-only: bundles action-event's asyncapi.yml, no compiled code. Consumed for CardPlayed,
-             SpecialActionPlayed, ActionRoundClosed, ParadoxResolutionCardPlayed, and ActivistDeclarationRecorded,
-             which this service reads from game.events but does not produce. -->
+        <!-- Public round closes and paradox responses. Frozen plans arrive on the restricted channel. -->
         <dependency>
             <groupId>io.github.temporal-rift</groupId>
             <artifactId>action-event</artifactId>
