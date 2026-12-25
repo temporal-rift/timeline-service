@@ -23,7 +23,6 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Ga
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPlayer;
 import io.github.temporalrift.timeline.application.command.ConnectionSettlement;
 import io.github.temporalrift.timeline.application.command.ProphetWriting;
-import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
@@ -35,7 +34,6 @@ import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort.CascadeCarryForward;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
-import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.ObjectiveRules;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
@@ -44,11 +42,8 @@ import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 /**
- * Consumes {@code EventsDrawn} from {@code game.events}, drafting each event unless a {@code STALL} or paradox
- * cascade carried it into this era. A carried event already has its aggregate and era-index entry, so drafting it
- * again would corrupt its event stream and conflict with the era index; instead its per-era state (seal and
- * annihilation) is cleared for the new era before anything else in this era touches it — then any
- * CASCADE pending for this era re-applies its erasure on top of that clearing.
+ * Opens the era from the pinned rules and prior settlement. Restore a carried event before applying
+ * pending erasures and publishing the opening snapshot.
  */
 @Component
 class EventsDrawnGameEventHandler {
@@ -61,7 +56,6 @@ class EventsDrawnGameEventHandler {
     private final FutureEventEraIndexPort eraIndex;
     private final CascadeCarryForwardPort cascadeCarryForward;
     private final TimelineEventPublisher publisher;
-    private final WeaverChainSagaUseCase weaverChainSaga;
     private final ProbabilityRulesPort rules;
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -72,7 +66,6 @@ class EventsDrawnGameEventHandler {
             FutureEventEraIndexPort eraIndex,
             CascadeCarryForwardPort cascadeCarryForward,
             TimelineEventPublisher publisher,
-            WeaverChainSagaUseCase weaverChainSaga,
             ProbabilityRulesPort rules,
             ObjectMapper objectMapper,
             Clock clock,
@@ -81,7 +74,6 @@ class EventsDrawnGameEventHandler {
         this.eraIndex = eraIndex;
         this.cascadeCarryForward = cascadeCarryForward;
         this.publisher = publisher;
-        this.weaverChainSaga = weaverChainSaga;
         this.rules = rules;
         this.objectMapper = objectMapper;
         this.clock = clock;
@@ -98,7 +90,7 @@ class EventsDrawnGameEventHandler {
                         throw new IllegalArgumentException("Game identity mismatch");
                     }
                     var marks = game.objectiveMarkRules();
-                    if (marks == null || marks.maxEras() != 5 || marks.maxMarksPerEra() != 1) {
+                    if (marks == null || marks.maxMarksPerEra() != 1) {
                         throw new IllegalArgumentException("Invalid objective mark rules");
                     }
                     eraIndex.pinObjectiveRules(
@@ -118,28 +110,7 @@ class EventsDrawnGameEventHandler {
             if (!payload.gameId().equals(envelope.gameId())) {
                 throw new IllegalArgumentException("Reveal game mismatch");
             }
-            if (eraIndex.objectiveEras(payload.gameId()) > 0) {
-                openObjectiveEra(payload);
-                return;
-            }
-            var alreadyIndexed = eraIndex.findByGameIdAndEraNumber(payload.gameId(), payload.eraNumber()).stream()
-                    .map(IndexedEventId::eventId)
-                    .collect(Collectors.toSet());
-            var events = payload.events();
-            for (int revealIndex = 0; revealIndex < events.size(); revealIndex++) {
-                var futureEvent = events.get(revealIndex);
-                if (alreadyIndexed.contains(futureEvent.eventId())) {
-                    var carried = futureEvents.findById(futureEvent.eventId());
-                    futureEvents.append(futureEvent.eventId(), carried.clearEraState());
-                    continue;
-                }
-                var outcomes = futureEvent.outcomes().stream()
-                        .map(o -> new Outcome(o.outcomeId(), o.description(), o.initialProbability()))
-                        .toList();
-                futureEvents.append(futureEvent.eventId(), new FutureEventDrafted(futureEvent.eventId(), outcomes));
-                eraIndex.add(futureEvent.eventId(), payload.gameId(), payload.eraNumber(), revealIndex);
-            }
-            applyPendingCascades(payload.gameId(), payload.eraNumber(), alreadyIndexed);
+            openObjectiveEra(payload);
         });
     }
 
@@ -168,10 +139,11 @@ class EventsDrawnGameEventHandler {
     private void openObjectiveEra(EventsDrawnPayload payload) {
         var gameId = payload.gameId();
         int era = payload.eraNumber();
+        int limit = eraIndex.objectiveEras(gameId);
         if (eraIndex.opening(gameId, era).isPresent()) {
             return;
         }
-        if (era < 1 || era > eraIndex.objectiveEras(gameId) || payload.events().isEmpty()) {
+        if (era < 1 || era > limit || payload.events().isEmpty()) {
             throw new IllegalArgumentException("Invalid objective era");
         }
         var previous = era == 1
@@ -308,9 +280,6 @@ class EventsDrawnGameEventHandler {
             return;
         }
         futureEvents.append(eventId, futureEvent.annihilateOutcomes(targets, floor, ceiling, redistribution));
-        if (eraIndex.objectiveEras(gameId) == 0) {
-            targets.forEach(outcomeId -> weaverChainSaga.annihilateOutcome(gameId, eraNumber, eventId, outcomeId));
-        }
         for (var pending : pendings) {
             cascadeCarryForward.delete(gameId, eraNumber, eventId, pending.outcomeId());
             publisher.publish(TimelineEventEnvelope.create(

@@ -111,7 +111,7 @@ class SimulationExecutionIT {
                 .andExpect(jsonPath("$.revision").value(0))
                 .andExpect(jsonPath("$.state").value("READY"));
 
-        gameEvents.eraStarted(gameId, 1, List.of(PLAYER_0, PLAYER_1, PLAYER_2));
+        gameEvents.startGame(gameId, List.of(PLAYER_0, PLAYER_1, PLAYER_2));
         publishEventsDrawn(gameId, paradoxedEventId, tiedA, tiedB, trailing, cleanEventId, cleanOutcomes);
         await().atMost(Duration.ofSeconds(30)).until(() -> indexedEvents(gameId) == 2);
         gameEvents.cardPlayed(gameId, 1, paradoxedEventId, "COLLIDE", tiedA, tiedB);
@@ -238,6 +238,10 @@ class SimulationExecutionIT {
         return Map.of(
                 "eventId",
                 eventId,
+                "theme",
+                "POLITICS",
+                "successorThemes",
+                List.of("SURVIVAL", "CONFLICT"),
                 "title",
                 "Simulated Future Event",
                 "carryOverState",

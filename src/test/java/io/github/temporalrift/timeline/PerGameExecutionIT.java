@@ -251,7 +251,7 @@ class PerGameExecutionIT {
         var tieB = UUID.randomUUID();
 
         open(first);
-        gameEvents.eraStarted(gameId, 1, seats());
+        gameEvents.startGame(gameId, seats());
         gameEvents.threeOutcomeEventDrawn(gameId, 1, futureEventId, tieA, 45, tieB, 35, UUID.randomUUID(), 20);
         awaitIndexed(gameId);
         gameEvents.cardPlayed(gameId, 1, futureEventId, "COLLIDE", "II", tieA, tieB);
@@ -424,7 +424,7 @@ class PerGameExecutionIT {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.rulesDigest").value(rules.digest()));
 
-            gameEvents.eraStarted(gameId, 1, seats());
+            gameEvents.startGame(gameId, seats());
             gameEvents.threeOutcomeEventDrawn(
                     gameId, 1, UUID.randomUUID(), UUID.randomUUID(), 50, UUID.randomUUID(), 30, UUID.randomUUID(), 20);
             awaitIndexed(gameId);
@@ -446,7 +446,7 @@ class PerGameExecutionIT {
         var gameId = UUID.randomUUID();
         var futureEventId = UUID.randomUUID();
         var target = UUID.randomUUID();
-        gameEvents.eraStarted(gameId, 1, seats());
+        gameEvents.startGame(gameId, seats());
         gameEvents.threeOutcomeEventDrawn(
                 gameId, 1, futureEventId, UUID.randomUUID(), 35, target, 40, UUID.randomUUID(), 25);
         awaitIndexed(gameId);

@@ -17,6 +17,9 @@ public interface FutureEventEraIndexPort {
 
     record ObjectiveRules(int maxEras, List<UUID> seats) {
         public ObjectiveRules {
+            if (maxEras != 5) {
+                throw new IllegalArgumentException("Expected five eras");
+            }
             seats = List.copyOf(seats);
             if (seats.isEmpty() || seats.stream().distinct().count() != seats.size()) {
                 throw new IllegalArgumentException("Expected a nonempty roster of distinct seats");
@@ -36,9 +39,10 @@ public interface FutureEventEraIndexPort {
 
     Optional<ObjectiveRules> objectiveRules(UUID gameId);
 
-    /** Zero for games using legacy rules. */
     default int objectiveEras(UUID gameId) {
-        return objectiveRules(gameId).map(ObjectiveRules::maxEras).orElse(0);
+        return objectiveRules(gameId)
+                .orElseThrow(() -> new IllegalStateException("Missing game rules"))
+                .maxEras();
     }
 
     boolean open(EraOpeningPublished opening);

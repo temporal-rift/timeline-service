@@ -27,6 +27,7 @@ class MimicCopyResolvedIT {
         var gameId = UUID.randomUUID();
         var eventId = UUID.randomUUID();
         var outcomeId = UUID.randomUUID();
+        publisher.gameStarted(gameId);
         publisher.threeOutcomeEventDrawn(
                 gameId, 1, eventId, UUID.randomUUID(), 40, outcomeId, 35, UUID.randomUUID(), 25);
         await().atMost(Duration.ofSeconds(30))

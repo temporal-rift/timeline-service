@@ -52,6 +52,7 @@ class ParadoxResolutionMissingRosterIT {
         var players = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
 
         // No EraStarted at all: the roster never lands, so the phase opens — and stays — roster-unknown.
+        publisher.gameStarted(gameId, players);
         openParadoxResolutionPhase(gameId, eraNumber, paradoxedEventId, firstOutcomeId, secondOutcomeId);
         assertThat(pendingPlayerIdsOf(gameId, eraNumber)).isNull();
 
@@ -84,6 +85,7 @@ class ParadoxResolutionMissingRosterIT {
         var secondOutcomeId = UUID.randomUUID();
         var players = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
 
+        publisher.gameStarted(gameId, players);
         openParadoxResolutionPhase(gameId, eraNumber, paradoxedEventId, firstOutcomeId, secondOutcomeId);
         assertThat(pendingPlayerIdsOf(gameId, eraNumber)).isNull();
 

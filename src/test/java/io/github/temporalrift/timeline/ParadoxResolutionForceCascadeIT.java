@@ -19,6 +19,9 @@ import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
 
+import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
+
 /**
  * End-to-end proof of {@code ParadoxResolutionSaga}'s force-cascade branch: a detected paradox opens a resolution
  * phase whose timer
@@ -36,6 +39,9 @@ class ParadoxResolutionForceCascadeIT {
 
     @Autowired
     KafkaTemplate<Object, Object> kafkaTemplate;
+
+    @Autowired
+    FutureEventEraIndexPort index;
 
     @Autowired
     GameEventsTestPublisher rounds;
@@ -65,7 +71,7 @@ class ParadoxResolutionForceCascadeIT {
         var winnerOutcomeId2 = UUID.randomUUID();
         var loserOutcomeId2 = UUID.randomUUID();
 
-        publishEraStarted(gameId, eraNumber);
+        rounds.gameStarted(gameId);
         publishEventsDrawnThreeEvents(
                 gameId,
                 eraNumber,
@@ -143,34 +149,40 @@ class ParadoxResolutionForceCascadeIT {
         assertThat((String) entry2.get("winningOutcomeId"))
                 .isIn(winnerOutcomeId2.toString(), loserOutcomeId2.toString());
 
-        // Carried into the next era's index, exactly like a STALLED event.
+        // Only Game can select the carried event for the next opening.
         assertThat(jdbcTemplate.queryForObject(
                         "SELECT COUNT(*) FROM future_event_era_index WHERE event_id = ? AND era_number = ?",
                         Integer.class,
                         paradoxedEventId,
                         eraNumber + 1))
-                .isEqualTo(1);
+                .isZero();
 
-        // Resolving the next era directly proves the carried event is active again with its paradox state
-        // intact: the collided pair is still tied highest, so the same DEAD_HEAT paradox is re-detected
-        // from the exact carried outcome state — not silently dropped or force-resolved.
+        var carried =
+                new java.util.HashMap<>(eventMap(paradoxedEventId, annihilatedOutcomeId, 60, secondOutcomeId, 40));
+        carried.put("carryOverState", "CASCADED");
+        publish(
+                gameId,
+                "EventsDrawn",
+                Map.of("gameId", gameId, "eraNumber", eraNumber + 1, "events", List.of(carried)));
+        awaitFutureEventsIndexed(gameId, eraNumber + 1, 1);
+        var opening = index.opening(gameId, eraNumber + 1).orElseThrow();
+        assertThat(opening.events()).singleElement().satisfies(event -> {
+            assertThat(event.eventId()).isEqualTo(paradoxedEventId);
+            assertThat(event.outcomes())
+                    .containsExactly(
+                            new EraOpeningPublished.Branch(annihilatedOutcomeId, 50, true),
+                            new EraOpeningPublished.Branch(secondOutcomeId, 50, true));
+        });
         var nextEraResolutionEventId = UUID.randomUUID();
         publishActionRoundClosed(gameId, eraNumber + 1, 1);
         publishActionRoundClosed(gameId, eraNumber + 1, 2);
         publishActionRoundClosed(gameId, eraNumber + 1, 3);
         publishResolutionStarted(gameId, eraNumber + 1, nextEraResolutionEventId);
-        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
-            var nextEraParadoxDetected = messagesFor(gameId).stream()
-                    .filter(m -> PARADOX_DETECTED.equals(m.eventType()))
-                    .map(TimelineEventsTestCollector.CollectedMessage::payload)
-                    .filter(payload -> Integer.valueOf(eraNumber + 1).equals(payload.get("eraNumber")))
-                    .findFirst();
-            assertThat(nextEraParadoxDetected).isPresent();
-            var paradoxes = (List<?>) nextEraParadoxDetected.get().get("paradoxes");
-            assertThat(paradoxes)
-                    .singleElement()
-                    .satisfies(p -> assertThat(asMap(p)).containsEntry("affectedEventId", paradoxedEventId.toString()));
-        });
+        // Carry preserves the tie, but the prior era's Collide no longer triggers Dead Heat.
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> assertThat(eventTypesForEra(gameId, eraNumber + 1))
+                        .containsOnlyOnce("OutcomeApplied", ERA_RESOLUTION_COMPLETED)
+                        .doesNotContain(PARADOX_DETECTED, PARADOX_CASCADED));
     }
 
     @Test
@@ -181,14 +193,14 @@ class ParadoxResolutionForceCascadeIT {
         var outcomeB = UUID.randomUUID();
         var outcomeC = UUID.randomUUID();
 
-        publishEraStarted(gameId, 1);
+        rounds.gameStarted(gameId);
         publishEventsDrawnSingleThreeOutcomeEvent(gameId, 1, eventId, outcomeA, 40, outcomeB, 35, outcomeC, 25);
         awaitFutureEventsIndexed(gameId, 1, 1);
 
         // Erasing A and C together would leave B alone at 100%, past the ceiling, so both erasures are rejected
         // instead of guaranteeing B: the event resolves normally and never cascades.
-        publishSpecialActionPlayed(gameId, 1, eventId, "ANNIHILATE", outcomeA);
-        publishSpecialActionPlayed(gameId, 1, eventId, "ANNIHILATE", outcomeC);
+        rounds.specialActionPlayed(gameId, 1, 2, eventId, "ANNIHILATE", outcomeA);
+        rounds.specialActionPlayed(gameId, 1, 2, eventId, "ANNIHILATE", outcomeC);
         publishActionRoundClosed(gameId, 1, 1);
         publishActionRoundClosed(gameId, 1, 2);
         publishActionRoundClosed(gameId, 1, 3);
@@ -259,6 +271,10 @@ class ParadoxResolutionForceCascadeIT {
                         List.of(Map.of(
                                 "eventId",
                                 eventId,
+                                "theme",
+                                "POLITICS",
+                                "successorThemes",
+                                List.of("SURVIVAL", "CONFLICT"),
                                 "title",
                                 "Test Future Event",
                                 "carryOverState",
@@ -308,21 +324,6 @@ class ParadoxResolutionForceCascadeIT {
                         .isEqualTo(expectedCount));
     }
 
-    private void publishEraStarted(UUID gameId, int eraNumber) {
-        publish(
-                gameId,
-                "EraStarted",
-                Map.of(
-                        "gameId",
-                        gameId,
-                        "eraNumber",
-                        eraNumber,
-                        "carryOverEventIds",
-                        List.of(),
-                        "playerIds",
-                        List.of()));
-    }
-
     private void publishEventsDrawnThreeEvents(
             UUID gameId,
             int eraNumber,
@@ -361,6 +362,10 @@ class ParadoxResolutionForceCascadeIT {
         return Map.of(
                 "eventId",
                 eventId,
+                "theme",
+                "POLITICS",
+                "successorThemes",
+                List.of("SURVIVAL", "CONFLICT"),
                 "title",
                 "Test Future Event",
                 "carryOverState",
@@ -369,11 +374,6 @@ class ParadoxResolutionForceCascadeIT {
                 List.of(
                         Map.of("outcomeId", outcomeId1, "description", "a", "initialProbability", probability1),
                         Map.of("outcomeId", outcomeId2, "description", "b", "initialProbability", probability2)));
-    }
-
-    private void publishSpecialActionPlayed(
-            UUID gameId, int eraNumber, UUID targetEventId, String specialAction, UUID targetOutcomeId) {
-        rounds.specialActionPlayed(gameId, eraNumber, targetEventId, specialAction, targetOutcomeId);
     }
 
     private void publishResolutionStarted(UUID gameId, int eraNumber, UUID eventId) {

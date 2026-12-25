@@ -59,7 +59,7 @@ class ScanProbabilityRevealsIT {
         var loserOutcomeId = UUID.randomUUID();
         var scanningPlayerId = UUID.randomUUID();
 
-        publishEraStarted(gameId, eraNumber);
+        rounds.startGame(gameId, List.of(scanningPlayerId));
         publishEventsDrawn(gameId, eraNumber, futureEventId, winnerOutcomeId, 70, loserOutcomeId, 30);
         awaitFutureEventIndexed(gameId, eraNumber);
 
@@ -149,7 +149,7 @@ class ScanProbabilityRevealsIT {
         var scanningPlayerId = UUID.randomUUID();
         var actionRoundClosedEventId = UUID.randomUUID();
 
-        publishEraStarted(gameId, eraNumber);
+        rounds.startGame(gameId, List.of(scanningPlayerId));
         publishEventsDrawn(gameId, eraNumber, futureEventId, winnerOutcomeId, 55, loserOutcomeId, 45);
         awaitFutureEventIndexed(gameId, eraNumber);
         publishScanCardPlayed(gameId, eraNumber, 1, scanningPlayerId, List.of(futureEventId));
@@ -182,7 +182,7 @@ class ScanProbabilityRevealsIT {
         var loserOutcomeId = UUID.randomUUID();
         var scanningPlayerId = UUID.randomUUID();
 
-        publishEraStarted(gameId, eraNumber);
+        rounds.startGame(gameId, List.of(scanningPlayerId));
         publishEventsDrawn(gameId, eraNumber, futureEventId, winnerOutcomeId, 60, loserOutcomeId, 40);
         awaitFutureEventIndexed(gameId, eraNumber);
         publishScanCardPlayed(gameId, eraNumber, 1, scanningPlayerId, List.of(futureEventId));
@@ -266,21 +266,6 @@ class ScanProbabilityRevealsIT {
                 .containsEntry(outcomeId2.toString(), probability2);
     }
 
-    private void publishEraStarted(UUID gameId, int eraNumber) {
-        publish(
-                gameId,
-                "EraStarted",
-                Map.of(
-                        "gameId",
-                        gameId,
-                        "eraNumber",
-                        eraNumber,
-                        "carryOverEventIds",
-                        List.of(),
-                        "playerIds",
-                        List.of()));
-    }
-
     private void publishEventsDrawn(
             UUID gameId,
             int eraNumber,
@@ -301,6 +286,10 @@ class ScanProbabilityRevealsIT {
                         List.of(Map.of(
                                 "eventId",
                                 futureEventId,
+                                "theme",
+                                "POLITICS",
+                                "successorThemes",
+                                List.of("SURVIVAL", "CONFLICT"),
                                 "title",
                                 "Test Future Event",
                                 "carryOverState",

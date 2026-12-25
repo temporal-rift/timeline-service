@@ -25,7 +25,9 @@ public interface FutureEventEraIndexPortContract {
         var rules = new ObjectiveRules(5, seats);
         var reordered = new ObjectiveRules(5, seats.reversed());
         var index = eraIndex();
-        assertThat(index.objectiveEras(game)).isZero();
+        assertThatThrownBy(() -> index.objectiveEras(game))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Missing game rules");
         index.pinObjectiveRules(game, rules);
         index.pinObjectiveRules(game, rules);
         index.pinObjectiveRules(other, reordered);
@@ -42,6 +44,8 @@ public interface FutureEventEraIndexPortContract {
         List<UUID> empty = List.of();
         assertThatThrownBy(() -> new ObjectiveRules(5, empty)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new ObjectiveRules(5, duplicate)).isInstanceOf(IllegalArgumentException.class);
+        var seats = List.of(player);
+        assertThatThrownBy(() -> new ObjectiveRules(0, seats)).isInstanceOf(IllegalArgumentException.class);
         var rules = new ObjectiveRules(5, List.of(player));
         var missing = UUID.randomUUID();
         assertThatThrownBy(() -> rules.seatOf(missing)).isInstanceOf(IllegalStateException.class);

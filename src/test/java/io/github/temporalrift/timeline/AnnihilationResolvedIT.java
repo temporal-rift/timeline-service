@@ -69,6 +69,7 @@ class AnnihilationResolvedIT {
         var event = UUID.randomUUID();
         var leader = UUID.randomUUID();
         var last = new Coordinate(game, 1, 3);
+        publisher.gameStarted(game);
         publisher.threeOutcomeEventDrawn(game, 1, event, leader, 40, UUID.randomUUID(), 35, UUID.randomUUID(), 25);
         publisher.specialActionPlayed(game, 1, 2, event, "ANNIHILATE", leader);
         publisher.actionRoundClosed(game, 1, 3);
@@ -97,6 +98,7 @@ class AnnihilationResolvedIT {
         }
 
         var other = UUID.randomUUID();
+        publisher.gameStarted(other);
         publisher.threeOutcomeEventDrawn(
                 other, 1, UUID.randomUUID(), UUID.randomUUID(), 50, UUID.randomUUID(), 30, UUID.randomUUID(), 20);
         for (int round = 1; round <= 3; round++) {
@@ -140,6 +142,7 @@ class AnnihilationResolvedIT {
     @Test
     void restartedHandlerRacesFinalClosesAfterCommittedRounds() throws Exception {
         var game = UUID.randomUUID();
+        publisher.gameStarted(game);
         publisher.threeOutcomeEventDrawn(
                 game, 1, UUID.randomUUID(), UUID.randomUUID(), 50, UUID.randomUUID(), 30, UUID.randomUUID(), 20);
         publisher.actionRoundClosed(game, 1, 1);
@@ -203,6 +206,7 @@ class AnnihilationResolvedIT {
         var gameId = UUID.randomUUID();
         var eventId = UUID.randomUUID();
         var leaderId = UUID.randomUUID();
+        publisher.gameStarted(gameId);
         publisher.threeOutcomeEventDrawn(
                 gameId, 1, eventId, leaderId, 40, UUID.randomUUID(), 35, UUID.randomUUID(), 25);
         await().atMost(Duration.ofSeconds(30))
@@ -213,7 +217,7 @@ class AnnihilationResolvedIT {
                                 1))
                         .isEqualTo(1));
 
-        publisher.specialActionPlayed(gameId, 1, eventId, "ANNIHILATE", leaderId);
+        publisher.specialActionPlayed(gameId, 1, 2, eventId, "ANNIHILATE", leaderId);
         publisher.actionRoundClosed(gameId, 1, 1);
         publisher.actionRoundClosed(gameId, 1, 2);
         publisher.actionRoundClosed(gameId, 1, 3);
