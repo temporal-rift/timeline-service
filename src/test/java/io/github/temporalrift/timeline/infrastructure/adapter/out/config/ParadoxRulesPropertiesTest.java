@@ -14,7 +14,6 @@ import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort
 
 /** The chain policy is served from the execution context when available. */
 class ParadoxRulesPropertiesTest {
-    private static final String CONTEST = "game.rules.paradox.detonate-contests-stabilize";
     private static final String CHAIN_CONFLICT = "game.rules.paradox.chain-conflict";
     private static final Validator VALIDATOR =
             Validation.buildDefaultValidatorFactory().getValidator();
