@@ -92,22 +92,6 @@ class ExecutionRulesBindingTest {
     }
 
     @Test
-    @DisplayName("a zero thread-shift binds while a negative one names the key")
-    void bind_zeroThreadShift_bindsAndNegativeNamesTheKey() {
-        var zero = flatRules();
-        zero.put("game.rules.probability.thread-shift", "0");
-
-        assertThat(probability.bind(zero).threadShift()).isZero();
-
-        var negative = flatRules();
-        negative.put("game.rules.probability.thread-shift", "-1");
-
-        assertThatThrownBy(() -> probability.bind(negative))
-                .isInstanceOf(InvalidExecutionRulesException.class)
-                .hasMessageContaining("game.rules.probability.thread-shift");
-    }
-
-    @Test
     @DisplayName("the required keys are derived from the properties records rather than repeated by hand")
     void requiredKeys_followTheRecordComponents() {
         assertThat(ExecutionRulesBinding.requiredKeys(TimelineRulesProperties.class, "game.rules.probability"))
@@ -138,28 +122,28 @@ class ExecutionRulesBindingTest {
 
         required.validate(properties);
         assertThat(ExecutionRulesBinding.requiredKeys(TimelineRulesProperties.class, "game.rules.probability"))
-                .doesNotContain("game.rules.probability.erased-weight-to-written-outcome");
-        assertThat(probability.bind(properties).erasedWeightToWrittenOutcome()).isTrue();
+                .doesNotContain("game.rules.probability.objective-mark-thread-shift");
+        assertThat(probability.bind(properties).objectiveMarkThreadShift()).isEqualTo(5);
     }
 
     @Test
-    @DisplayName("a context may switch the defaulted rule off")
+    @DisplayName("a context may override the matching Thread shift")
     void defaultedRule_mayBeSet() {
         var properties = flatRules();
-        properties.put("game.rules.probability.erased-weight-to-written-outcome", "false");
+        properties.put("game.rules.probability.objective-mark-thread-shift", "7");
 
-        assertThat(probability.bind(properties).erasedWeightToWrittenOutcome()).isFalse();
+        assertThat(probability.bind(properties).objectiveMarkThreadShift()).isEqualTo(7);
     }
 
     @Test
-    @DisplayName("a non-boolean value for the defaulted rule names the key")
+    @DisplayName("a non-numeric value for the defaulted rule names the key")
     void defaultedRule_wrongType_namesTheKey() {
         var properties = flatRules();
-        properties.put("game.rules.probability.erased-weight-to-written-outcome", "sometimes");
+        properties.put("game.rules.probability.objective-mark-thread-shift", "sometimes");
 
         assertThatThrownBy(() -> probability.bind(properties))
                 .isInstanceOf(InvalidExecutionRulesException.class)
-                .hasMessageContaining("game.rules.probability.erased-weight-to-written-outcome");
+                .hasMessageContaining("game.rules.probability.objective-mark-thread-shift");
     }
 
     @Test
@@ -190,7 +174,6 @@ class ExecutionRulesBindingTest {
         properties.put("game.rules.probability.ceiling", "90");
         properties.put("game.rules.probability.momentum-bonus", "10");
         properties.put("game.rules.probability.rally-multiplier", "1.5");
-        properties.put("game.rules.probability.thread-shift", "10");
         properties.put("game.rules.probability.band-low-max", "30");
         properties.put("game.rules.probability.band-medium-max", "60");
         properties.put("game.rules.paradox-resolution-timer-seconds", "2");

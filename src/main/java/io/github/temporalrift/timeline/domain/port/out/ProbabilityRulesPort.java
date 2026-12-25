@@ -29,17 +29,9 @@ public interface ProbabilityRulesPort {
     /** One-time percentage-point bonus a Momentum declaration applies to its declared outcome. */
     int momentumBonus();
 
-    /** Percentage-point shift an accepted THREAD applies to its current-era source outcome. */
-    int threadShift();
-
+    /** A matching Thread adds this many percentage points before any Rally boost. */
     int objectiveMarkThreadShift();
 
     /** Multiplier Rally applies to a Round 1 direct transfer's magnitude toward its declared outcome. */
     double rallyMultiplier();
-
-    /**
-     * True when an Annihilate's erased weight goes first to the event's written outcome, up to the ceiling, instead of
-     * being shared proportionally among the eligible outcomes.
-     */
-    boolean erasedWeightToWrittenOutcome();
 }

@@ -13,7 +13,6 @@ import io.github.temporalrift.timeline.domain.execution.InvalidExecutionRulesExc
 import io.github.temporalrift.timeline.domain.port.out.ExecutionRules;
 import io.github.temporalrift.timeline.domain.port.out.ExecutionRulesValidator;
 import io.github.temporalrift.timeline.domain.port.out.FactionBetWindowRulesPort;
-import io.github.temporalrift.timeline.domain.port.out.ForesightRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityBandRulesPort;
@@ -109,19 +108,6 @@ class TimelineExecutionRulesConfiguration {
 
     @Bean
     @Primary
-    ForesightRulesPort executionForesightRules(
-            ExecutionRules active, ForesightRulesProperties deployment, Validator validator) {
-        return ExecutionRulesBinding.servedFrom(
-                ForesightRulesPort.class, active, foresightBinding(validator), deployment);
-    }
-
-    @Bean
-    ExecutionRulesValidator executionForesightRulesValidator(Validator validator) {
-        return foresightBinding(validator).validator();
-    }
-
-    @Bean
-    @Primary
     FactionBetWindowRulesPort executionFactionBetWindowRules(
             ExecutionRules active, FactionBetWindowRulesProperties deployment, Validator validator) {
         return ExecutionRulesBinding.servedFrom(
@@ -170,10 +156,6 @@ class TimelineExecutionRulesConfiguration {
 
     private static ExecutionRulesBinding<TapestryRulesProperties> tapestryBinding(Validator validator) {
         return new ExecutionRulesBinding<>(TapestryRulesProperties.class, TapestryRulesProperties.PREFIX, validator);
-    }
-
-    private static ExecutionRulesBinding<ForesightRulesProperties> foresightBinding(Validator validator) {
-        return new ExecutionRulesBinding<>(ForesightRulesProperties.class, RULES_PREFIX + ".foresight", validator);
     }
 
     private static ExecutionRulesBinding<FactionBetWindowRulesProperties> factionBetWindowBinding(Validator validator) {

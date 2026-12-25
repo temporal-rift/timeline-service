@@ -45,7 +45,6 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import io.github.temporalrift.timeline.application.port.in.ResolveEraUseCase;
-import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
@@ -129,16 +128,7 @@ class ReplayRoundActionsCommandHandlerTest {
     @Mock
     TimelineEventPublisher publisher;
 
-    @Mock
-    WeaverChainSagaUseCase weaverChainSaga;
-
     private final Clock clock = Clock.fixed(BASE_TIME, ZoneOffset.UTC);
-
-    /** The configured writings per era each test runs under, read when the handler replays. */
-    private int writingsPerEra = 1;
-
-    /** The last round a faction bet still takes effect, read when the handler replays. */
-    private int factionBetLatestRound = 2;
 
     @Mock
     RoundHandoffPort handoffs;
@@ -156,6 +146,15 @@ class ReplayRoundActionsCommandHandlerTest {
                 .doAnswer(call -> plans.put(call.getArgument(0), call.getArgument(1)))
                 .when(handoffs)
                 .save(any(), any());
+        lenient().when(eraIndex.objectiveEras(GAME_ID)).thenReturn(5);
+        lenient()
+                .when(eraIndex.connections(eq(GAME_ID), anyInt()))
+                .thenReturn(Optional.of(WeaverConnections.atOpening(Lineage.EMPTY, Map.of(), List.of())));
+        lenient()
+                .when(eraIndex.opening(eq(GAME_ID), anyInt()))
+                .thenAnswer(call -> Optional.of(
+                        new EraOpeningPublished(GAME_ID, call.getArgument(1), List.copyOf(opening.values()))));
+        lenient().when(rules.pushShift(CardGrade.I)).thenReturn(10);
         lenient().when(rules.probabilityFloor()).thenReturn(0);
         lenient().when(rules.probabilityCeiling()).thenReturn(90);
         handler = new ReplayRoundActionsCommandHandler(
@@ -167,10 +166,8 @@ class ReplayRoundActionsCommandHandlerTest {
                 cascadeCarryForward,
                 rules,
                 bandRules,
-                () -> writingsPerEra,
-                () -> factionBetLatestRound,
+                () -> 2,
                 publisher,
-                weaverChainSaga,
                 clock);
     }
 
@@ -199,13 +196,47 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void objectiveCloseWithoutOpeningCannotReplayAsLegacy() {
-        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+    void missingRulesCannotSelectAnAlternateReplayPath() {
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(0);
         var one = new Coordinate(GAME_ID, ERA_NUMBER, 1);
         given(handoffs.lock(one)).willReturn(Handoff.EMPTY.receive(new FrozenRound(List.of(), Set.of())));
-        assertThatThrownBy(() -> handler.replay(GAME_ID, ERA_NUMBER, 1)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> handler.replay(GAME_ID, ERA_NUMBER, 1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Missing objective rules");
         then(publisher).shouldHaveNoInteractions();
         then(handoffs).should(never()).save(any(), any());
+    }
+
+    @Test
+    void missingOpeningPreventsSettlementEvenWhenEveryonePasses() {
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER)).willReturn(Optional.empty());
+        givenRound(1, List.of());
+
+        assertThatThrownBy(() -> handler.replay(GAME_ID, ERA_NUMBER, 1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Missing objective opening");
+        then(publisher).shouldHaveNoInteractions();
+        then(handoffs).should(never()).save(any(), any());
+    }
+
+    @Test
+    void queuedRoundMustStillTargetTheActiveOpeningWhenDrained() {
+        var one = new Coordinate(GAME_ID, ERA_NUMBER, 1);
+        var two = new Coordinate(GAME_ID, ERA_NUMBER, 2);
+        var absent = UUID.randomUUID();
+        var push = cardPlayedByGraded(UUID.randomUUID(), "PUSH", CardGrade.I, absent, null, UUID.randomUUID());
+        plans.put(two, Handoff.EMPTY.close().receive(new FrozenRound(List.of(push), Set.of())));
+        plans.put(one, Handoff.EMPTY.close());
+        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
+        given(eraIndex.opening(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(new EraOpeningPublished(GAME_ID, ERA_NUMBER, List.of())));
+        var empty = new FrozenRound(List.of(), Set.of());
+
+        assertThatThrownBy(() -> handler.receive(one, empty))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Target outside the active era");
+        then(handoffs).should(never()).save(eq(two), any());
+        then(futureEvents).shouldHaveNoInteractions();
     }
 
     @Test
@@ -238,7 +269,6 @@ class ReplayRoundActionsCommandHandlerTest {
         then(eraIndex)
                 .should()
                 .saveConnections(eq(GAME_ID), eq(ERA_NUMBER), argThat(c -> new Target(id, y).equals(c.pending())));
-        then(weaverChainSaga).shouldHaveNoInteractions();
         assertThat(probabilityOf(event, y)).isEqualTo(60);
         then(eraIndex)
                 .should()
@@ -268,7 +298,6 @@ class ReplayRoundActionsCommandHandlerTest {
                 specialAction("ANNIHILATE", id, y),
                 specialAction("ANNIHILATE", id, z));
         handler.receive(key, new FrozenRound(actions, Set.of()));
-        then(weaverChainSaga).should(never()).blockAnnihilate(GAME_ID, ERA_NUMBER, id, x);
         assertThat(event.annihilatedOutcomeIds()).isEmpty();
         then(publisher).should(times(3)).publish(argThat(message -> message.payload() instanceof SpecialRejectedEvent));
     }
@@ -325,13 +354,12 @@ class ReplayRoundActionsCommandHandlerTest {
         var input = new FrozenRound(List.of(specialAction("ANNIHILATE", id, x)), Set.of());
         handler.receive(key, input);
         assertThat(probabilityOf(event, x)).isEqualTo(50);
-        then(weaverChainSaga).shouldHaveNoInteractions();
         then(publisher).should().publish(argThat(envelope -> envelope.payload() instanceof SpecialRejectedEvent));
         then(handoffs).should().save(key, new Handoff(true, input, true, false));
     }
 
     @Test
-    void objectiveWritingRoutesWeightBeforeErasureEvenWithLegacyRoutingOff() {
+    void objectiveWritingRoutesWeightBeforeErasure() {
         var id = UUID.randomUUID();
         var x = UUID.randomUUID();
         var y = UUID.randomUUID();
@@ -614,7 +642,6 @@ class ReplayRoundActionsCommandHandlerTest {
                                 cardPlayedByGraded(actor, "PUSH", CardGrade.I, eventId, null, targetOutcome)),
                         Set.of()));
         assertThat(probabilityOf(event, targetOutcome)).isEqualTo(expected);
-        then(weaverChainSaga).shouldHaveNoInteractions();
     }
 
     @ParameterizedTest
@@ -787,6 +814,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.momentumBonus()).willReturn(10);
         var key = new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
         var input = new FrozenRound(List.of(momentum(UUID.randomUUID(), eventId, a)), Set.of());
+        openTargets(input.actions());
         given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
         assertThatThrownBy(() -> handler.receive(key, input)).isInstanceOf(IllegalStateException.class);
         then(handoffs).should(never()).save(any(), any());
@@ -802,6 +830,7 @@ class ReplayRoundActionsCommandHandlerTest {
         given(rules.pushShift(CardGrade.II)).willReturn(10);
         var key = new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
         var input = new FrozenRound(List.of(cardPlayed("PUSH", eventId, null, a)), Set.of());
+        openTargets(input.actions());
         given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close());
         assertThatThrownBy(() -> handler.receive(key, input)).isInstanceOf(IllegalStateException.class);
         then(handoffs).should(never()).save(any(), any());
@@ -961,11 +990,11 @@ class ReplayRoundActionsCommandHandlerTest {
         var push = cardPlayedByGraded(weaver, "PUSH", CardGrade.I, eventId, null, y);
         var reweave = specialActionBy(weaver, "REWEAVE", eventId, y);
         receiveClosedRound(new FrozenRound(List.of(reweave, push), Set.of(reweave.envelopeEventId())));
-        then(weaverChainSaga).shouldHaveNoInteractions();
         assertThat(probabilityOf(event, y)).isEqualTo(50);
     }
 
     private void receiveClosedRound(FrozenRound round) {
+        openTargets(round.actions());
         var key = new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
         given(handoffs.lock(key)).willReturn(Handoff.EMPTY.close(), SETTLED);
         handler.receive(key, round);
@@ -1008,7 +1037,6 @@ class ReplayRoundActionsCommandHandlerTest {
 
         then(futureEvents).shouldHaveNoInteractions();
         assertOnlySettlement();
-        then(weaverChainSaga).shouldHaveNoInteractions();
     }
 
     @Test
@@ -1574,7 +1602,7 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void replay_mimicOnStalledEvent_reportsCopiedWithoutEffect() {
+    void replay_mimicOnStalledEvent_hasNoEffectiveSource() {
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
@@ -1590,7 +1618,7 @@ class ReplayRoundActionsCommandHandlerTest {
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         assertThat(probabilityOf(futureEvent, a)).isEqualTo(60);
-        assertMimicResult(mimicPlayer, eventId, a, true, false);
+        assertMimicResult(mimicPlayer, eventId, a, false, false);
     }
 
     @Test
@@ -1710,14 +1738,13 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void replay_mimicCopyIgnoresCorruptOnTheOriginal() {
+    void replay_mimicCannotCopyInvertedPush() {
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
         var c = UUID.randomUUID();
         var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(c, 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.suppressShift(CardGrade.II)).willReturn(-20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
@@ -1731,8 +1758,7 @@ class ReplayRoundActionsCommandHandlerTest {
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
-        // The original resolves inverted (-20) while the copy keeps the submitted +20: they cancel exactly.
-        assertThat(futureEvent.outcomes()).extracting(Outcome::probability).containsExactly(50, 30, 20);
+        assertThat(futureEvent.outcomes()).extracting(Outcome::probability).containsExactly(30, 42, 28);
     }
 
     @Test
@@ -1804,7 +1830,7 @@ class ReplayRoundActionsCommandHandlerTest {
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
         assertThat(probabilityOf(futureEvent, a)).isEqualTo(50);
-        assertMimicResult(mimicPlayer, eventId, a, true, false);
+        assertMimicResult(mimicPlayer, eventId, a, false, false);
     }
 
     @Test
@@ -2109,10 +2135,13 @@ class ReplayRoundActionsCommandHandlerTest {
     @EnumSource(NullifyTargetPosition.class)
     void replay_nullifyNamingTheMomentumDeclarer_cancelsTheBonus(NullifyTargetPosition position) {
         var declarer = UUID.randomUUID();
+        var eventId = UUID.randomUUID();
+        var target = UUID.randomUUID();
+        drafted(eventId, outcome(target, 40), outcome(UUID.randomUUID(), 60));
         givenRound(
                 ROUND_NUMBER,
                 List.of(
-                        momentum(declarer, UUID.randomUUID(), UUID.randomUUID()),
+                        momentum(declarer, eventId, target),
                         nullifySpecials(UUID.randomUUID(), position.targets(declarer))));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
@@ -2207,29 +2236,6 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void replay_sameWeaverThreadsTwice_offersTheLinksInTargetOrderWhateverTheArrivalOrder() {
-        var weaver = UUID.randomUUID();
-        var lowerEvent = UUID.fromString("00000000-0000-4000-8000-000000000001");
-        var higherEvent = UUID.fromString("00000000-0000-4000-8000-000000000002");
-        var outcome = UUID.randomUUID();
-        given(futureEvents.findById(any())).willReturn(drafted(UUID.randomUUID(), outcome(outcome, 100)));
-        var actions = List.of(
-                specialActionBy(weaver, "THREAD", higherEvent, outcome),
-                specialActionBy(weaver, "THREAD", lowerEvent, outcome));
-
-        for (var arrival : List.of(actions, actions.reversed())) {
-            givenRound(ROUND_NUMBER, arrival);
-            var order = inOrder(weaverChainSaga);
-
-            handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-
-            order.verify(weaverChainSaga).playThread(GAME_ID, ERA_NUMBER, weaver, lowerEvent, outcome);
-            order.verify(weaverChainSaga).playThread(GAME_ID, ERA_NUMBER, weaver, higherEvent, outcome);
-            clearInvocations(weaverChainSaga);
-        }
-    }
-
-    @Test
     void replay_nullifyNamingADeclarerWithARound1Card_cancelsTheDeclarationWhateverTheArrivalOrder() {
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
@@ -2248,6 +2254,7 @@ class ReplayRoundActionsCommandHandlerTest {
             var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(c, 20));
             given(futureEvents.findById(eventId)).willReturn(futureEvent);
             var declaration = actions.getLast();
+            openTargets(arrival);
             plans.put(
                     new Coordinate(GAME_ID, ERA_NUMBER, ROUND_NUMBER),
                     Handoff.EMPTY.receive(new FrozenRound(arrival, Set.of(declaration.envelopeEventId()))));
@@ -2259,78 +2266,11 @@ class ReplayRoundActionsCommandHandlerTest {
         then(rules).should(never()).rallyMultiplier();
     }
 
-    @Test
-    void replay_tapestryIsArmedBeforeASameRoundAnnihilateRegardlessOfSubmissionOrder() {
-        var eventId = UUID.randomUUID();
-        var a = UUID.randomUUID();
-        var weaver = UUID.randomUUID();
-        var futureEvent =
-                drafted(eventId, outcome(a, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
-        given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        givenRound(
-                ROUND_NUMBER,
-                List.of(specialAction("ANNIHILATE", eventId, a), specialActionBy(weaver, "TAPESTRY", null, null)));
-
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-
-        var inOrder = inOrder(weaverChainSaga);
-        inOrder.verify(weaverChainSaga).playTapestry(GAME_ID, ERA_NUMBER, weaver);
-        inOrder.verify(weaverChainSaga).annihilateOutcome(GAME_ID, ERA_NUMBER, eventId, a);
-    }
-
-    @Test
-    void replay_reweaveAndThreadAreJudgedAfterASameRoundAnnihilate() {
-        var eventId = UUID.randomUUID();
-        var a = UUID.randomUUID();
-        var b = UUID.randomUUID();
-        var reweaver = UUID.randomUUID();
-        var threader = UUID.randomUUID();
-        var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(UUID.randomUUID(), 20));
-        given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        givenRound(
-                ROUND_NUMBER,
-                List.of(
-                        specialActionBy(threader, "THREAD", eventId, a),
-                        specialActionBy(reweaver, "REWEAVE", eventId, b),
-                        specialAction("ANNIHILATE", eventId, a)));
-
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-
-        var inOrder = inOrder(weaverChainSaga);
-        inOrder.verify(weaverChainSaga).annihilateOutcome(GAME_ID, ERA_NUMBER, eventId, a);
-        inOrder.verify(weaverChainSaga).playReweave(GAME_ID, ERA_NUMBER, reweaver, eventId, b);
-        inOrder.verify(weaverChainSaga).playThread(GAME_ID, ERA_NUMBER, threader, eventId, a);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"THREAD", "TAPESTRY", "REWEAVE"})
-    void replay_nullifyNamingTheWeaver_cancelsTheirSpecial(String specialAction) {
-        var weaver = UUID.randomUUID();
-        givenRound(
-                ROUND_NUMBER,
-                List.of(
-                        specialActionBy(weaver, specialAction, UUID.randomUUID(), UUID.randomUUID()),
-                        nullifySpecials(UUID.randomUUID(), List.of(weaver))));
-
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-
-        then(weaverChainSaga).shouldHaveNoInteractions();
-        then(futureEvents).should(never()).append(any(), any());
-    }
-
-    @Test
-    void replay_rejectedThread_appliesNoShift() {
-        var eventId = UUID.randomUUID();
-        var a = UUID.randomUUID();
-        var weaver = UUID.randomUUID();
-        given(futureEvents.findById(eventId))
-                .willReturn(drafted(eventId, outcome(a, 50), outcome(UUID.randomUUID(), 50)));
-        givenRound(ROUND_NUMBER, List.of(specialActionBy(weaver, "THREAD", eventId, a)));
-
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-
-        then(weaverChainSaga).should().playThread(GAME_ID, ERA_NUMBER, weaver, eventId, a);
-        then(futureEvents).should(never()).append(any(), any());
+    private void matchingThread(UUID weaver, UUID eventId) {
+        var links = List.of(new Link(UUID.randomUUID(), UUID.randomUUID(), 1));
+        var lineage = new Lineage(weaver, links, links, List.of(Theme.POLITICS, Theme.SURVIVAL));
+        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
+                .willReturn(Optional.of(WeaverConnections.atOpening(lineage, Map.of(), List.of(eventId))));
     }
 
     @Test
@@ -2342,9 +2282,8 @@ class ReplayRoundActionsCommandHandlerTest {
         var weaver = UUID.randomUUID();
         var futureEvent = drafted(eventId, outcome(a, 80), outcome(b, 10), outcome(c, 10));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(weaverChainSaga.playThread(GAME_ID, ERA_NUMBER, weaver, eventId, b))
-                .willReturn(true);
-        given(rules.threadShift()).willReturn(10);
+        matchingThread(weaver, eventId);
+        given(rules.objectiveMarkThreadShift()).willReturn(10);
         given(rules.pushShift(CardGrade.II)).willReturn(20);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
@@ -2373,9 +2312,8 @@ class ReplayRoundActionsCommandHandlerTest {
         var weaver = UUID.randomUUID();
         var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(c, 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(weaverChainSaga.playThread(GAME_ID, ERA_NUMBER, weaver, eventId, a))
-                .willReturn(true);
-        given(rules.threadShift()).willReturn(10);
+        matchingThread(weaver, eventId);
+        given(rules.objectiveMarkThreadShift()).willReturn(10);
         given(rules.rallyMultiplier()).willReturn(1.5);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
@@ -2390,7 +2328,7 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void replay_zeroThreadShift_stillOpensPendingLinkWithoutMovingProbability() {
+    void replay_nonmatchingThreadStillOpensPendingLinkWithoutMovingProbability() {
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
@@ -2398,40 +2336,11 @@ class ReplayRoundActionsCommandHandlerTest {
         var weaver = UUID.randomUUID();
         var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(c, 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(weaverChainSaga.playThread(GAME_ID, ERA_NUMBER, weaver, eventId, a))
-                .willReturn(true);
-        given(rules.threadShift()).willReturn(0);
         givenRound(ROUND_NUMBER, List.of(specialActionBy(weaver, "THREAD", eventId, a)));
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
-        then(weaverChainSaga).should().playThread(GAME_ID, ERA_NUMBER, weaver, eventId, a);
-        assertThat(probabilityOf(futureEvent, a)).isEqualTo(50);
-        assertThat(probabilityOf(futureEvent, b)).isEqualTo(30);
-        assertThat(probabilityOf(futureEvent, c)).isEqualTo(20);
-        then(futureEvents).should(never()).append(any(), any());
-    }
-
-    @Test
-    void replay_zeroThreadShiftWithRally_staysUnchanged() {
-        var eventId = UUID.randomUUID();
-        var a = UUID.randomUUID();
-        var b = UUID.randomUUID();
-        var c = UUID.randomUUID();
-        var weaver = UUID.randomUUID();
-        var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(c, 20));
-        given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(weaverChainSaga.playThread(GAME_ID, ERA_NUMBER, weaver, eventId, a))
-                .willReturn(true);
-        given(rules.threadShift()).willReturn(0);
-        given(rules.rallyMultiplier()).willReturn(1.5);
-        givenRound(
-                ROUND_NUMBER,
-                List.of(rally(UUID.randomUUID(), eventId, a), specialActionBy(weaver, "THREAD", eventId, a)));
-
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-
-        then(weaverChainSaga).should().playThread(GAME_ID, ERA_NUMBER, weaver, eventId, a);
+        then(eraIndex).should().saveConnections(eq(GAME_ID), eq(ERA_NUMBER), any());
         assertThat(probabilityOf(futureEvent, a)).isEqualTo(50);
         assertThat(probabilityOf(futureEvent, b)).isEqualTo(30);
         assertThat(probabilityOf(futureEvent, c)).isEqualTo(20);
@@ -2447,10 +2356,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var weaver = UUID.randomUUID();
         var futureEvent = drafted(eventId, outcome(a, 80), outcome(b, 15), outcome(c, 5));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        given(weaverChainSaga.playThread(GAME_ID, ERA_NUMBER, weaver, eventId, b))
-                .willReturn(true);
+        matchingThread(weaver, eventId);
         given(rules.momentumBonus()).willReturn(10);
-        given(rules.threadShift()).willReturn(10);
+        given(rules.objectiveMarkThreadShift()).willReturn(10);
         given(rules.probabilityFloor()).willReturn(0);
         given(rules.probabilityCeiling()).willReturn(90);
         givenRound(
@@ -2780,7 +2688,7 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void replay_mimicKeepsTheSubmittedDestinationWhileTheOriginalIsRedirected() {
+    void replay_mimicDoesNotCopyPushRedirectedAwayFromTarget() {
         var eventId = UUID.randomUUID();
         var a = UUID.randomUUID();
         var b = UUID.randomUUID();
@@ -2800,10 +2708,7 @@ class ReplayRoundActionsCommandHandlerTest {
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
-        // Both measure from 50/30/20: the copy pushes A (+20/-12/-8), the redirected original pushes B (-14/+20/-6).
-        assertThat(probabilityOf(futureEvent, a)).isEqualTo(56);
-        assertThat(probabilityOf(futureEvent, b)).isEqualTo(38);
-        assertThat(probabilityOf(futureEvent, c)).isEqualTo(6);
+        assertThat(futureEvent.outcomes()).extracting(Outcome::probability).containsExactly(36, 50, 14);
     }
 
     @Test
@@ -2848,11 +2753,8 @@ class ReplayRoundActionsCommandHandlerTest {
         "SWING, 3",
         "COLLIDE, 3",
         "SEAL, 3",
-        "ANNIHILATE, 3",
         "MIMIC, 3",
-        "CASCADE, 3",
-        "THREAD, 3",
-        "REWEAVE, 3"
+        "CASCADE, 3"
     })
     void replay_eventStalledInEarlierRound_ignoresEveryEffectTier(String effect, int laterRound) {
         var eventId = UUID.randomUUID();
@@ -2875,14 +2777,18 @@ class ReplayRoundActionsCommandHandlerTest {
         assertThat(futureEvent.collidedPairs()).isEmpty();
         assertThat(futureEvent.stalled()).isTrue();
         then(futureEvents).should(never()).append(any(), any());
-        then(weaverChainSaga).shouldHaveNoInteractions();
         then(cascadeCarryForward).shouldHaveNoInteractions();
         if ("MIMIC".equals(effect)) {
             then(publisher)
                     .should()
                     .publish(argThat(event -> event.payload() instanceof MimicCopyResolved result
-                            && result.copied()
+                            && !result.copied()
                             && !result.tookEffect()));
+        }
+        if ("THREAD".equals(effect)) {
+            then(publisher).should().publish(argThat(message -> message.payload() instanceof ThreadRejectedEvent));
+        } else if ("REWEAVE".equals(effect)) {
+            then(publisher).should().publish(argThat(message -> message.payload() instanceof SpecialRejectedEvent));
         }
         if (laterRound == 2) {
             then(publisher)
@@ -2929,9 +2835,9 @@ class ReplayRoundActionsCommandHandlerTest {
         stubEffectRules(effect);
         var actions = new ArrayList<>(eventEffects(effect, eventId, b, a));
         actions.add(cardPlayed("STALL", eventId, null, null));
-        givenRound(ROUND_NUMBER, actions);
-
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        int round = "ANNIHILATE".equals(effect) ? 2 : 1;
+        givenRound(round, stallFirst ? actions.reversed() : actions);
+        replayAfterEarlierRounds(round);
 
         assertEffectApplied(effect, futureEvent, a);
         assertThat(futureEvent.stalled()).isTrue();
@@ -2967,9 +2873,8 @@ class ReplayRoundActionsCommandHandlerTest {
         then(futureEvents).shouldHaveNoInteractions();
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         stubEffectRules(effect);
-        givenRound(3, eventEffects(effect, eventId, b, a));
-
-        replayAfterEarlierRounds(3);
+        givenRound(2, eventEffects(effect, eventId, b, a));
+        replayAfterEarlierRounds(2);
 
         assertEffectApplied(effect, futureEvent, a);
         assertThat(futureEvent.stalled()).isFalse();
@@ -3001,7 +2906,7 @@ class ReplayRoundActionsCommandHandlerTest {
         then(publisher)
                 .should()
                 .publish(argThat(event -> event.payload() instanceof MimicCopyResolved result
-                        && result.copied()
+                        && !result.copied()
                         && !result.tookEffect()));
         then(publisher).should().roundReplayed(GAME_ID, ERA_NUMBER, 3);
         then(publisher).should().publish(argThat(event -> event.payload() instanceof RoundResolutionSettled));
@@ -3023,25 +2928,25 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(activeId)).willReturn(active);
         stubEffectRules("PUSH");
         givenRound(
-                3,
+                2,
                 List.of(
                         cardPlayed("PUSH", stalledId, null, a),
                         specialAction("ANNIHILATE", stalledId, a),
                         specialAction("CASCADE", stalledId, a),
                         cardPlayed("PUSH", activeId, null, a)));
 
-        replayAfterEarlierRounds(3);
+        replayAfterEarlierRounds(2);
 
         assertThat(stalled.outcomes()).extracting(Outcome::probability).containsExactly(50, 30, 20);
         assertThat(stalled.outcomes()).allMatch(o -> !o.annihilated() && !o.sealed());
         assertEffectApplied("PUSH", active, a);
         then(futureEvents).should(times(1)).findById(stalledId);
         then(futureEvents).should(never()).append(eq(stalledId), any());
-        then(publisher).should().roundReplayed(GAME_ID, ERA_NUMBER, 3);
+        then(publisher).should().roundReplayed(GAME_ID, ERA_NUMBER, 2);
+        then(publisher).should().publish(argThat(message -> message.payload() instanceof AdjustedBandsPublished));
         then(publisher).should().publish(argThat(event -> event.payload() instanceof RoundResolutionSettled));
         then(publisher).shouldHaveNoMoreInteractions();
         then(cascadeCarryForward).shouldHaveNoInteractions();
-        then(weaverChainSaga).shouldHaveNoInteractions();
     }
 
     @Test
@@ -3084,9 +2989,9 @@ class ReplayRoundActionsCommandHandlerTest {
         var futureEvent = drafted(eventId, outcome(a, 50), outcome(b, 30), outcome(UUID.randomUUID(), 20));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         stubEffectRules(effect);
-        givenRound(1, eventEffects(effect, eventId, b, a));
-
-        handler.replay(GAME_ID, ERA_NUMBER, 1);
+        int round = "ANNIHILATE".equals(effect) ? 2 : 1;
+        givenRound(round, eventEffects(effect, eventId, b, a));
+        replayAfterEarlierRounds(round);
 
         assertEffectApplied(effect, futureEvent, a);
         then(futureEvents).should().findById(eventId);
@@ -3227,13 +3132,23 @@ class ReplayRoundActionsCommandHandlerTest {
                         + " FutureEvent " + eventId);
     }
 
-    private static List<BufferedAction> eventEffects(String effect, UUID eventId, UUID source, UUID target) {
+    private List<BufferedAction> eventEffects(String effect, UUID eventId, UUID source, UUID target) {
         return switch (effect) {
             case "PUSH", "SUPPRESS" -> List.of(cardPlayed(effect, eventId, null, target));
             case "SWING", "COLLIDE" -> List.of(cardPlayed(effect, eventId, source, target));
             case "MIMIC" ->
                 List.of(cardPlayed("PUSH", eventId, null, target), mimic(UUID.randomUUID(), eventId, target));
             case "MOMENTUM" -> List.of(momentum(UUID.randomUUID(), eventId, target));
+            case "THREAD" -> {
+                var player = UUID.randomUUID();
+                matchingThread(player, eventId);
+                yield List.of(specialActionBy(player, effect, eventId, target));
+            }
+            case "REWEAVE" -> {
+                var player = UUID.randomUUID();
+                pending(player, eventId, source, false);
+                yield List.of(specialActionBy(player, effect, eventId, target));
+            }
             default -> List.of(specialAction(effect, eventId, target));
         };
     }
@@ -3244,11 +3159,7 @@ class ReplayRoundActionsCommandHandlerTest {
             case "SUPPRESS" -> given(rules.suppressShift(CardGrade.II)).willReturn(-10);
             case "SWING" -> given(rules.swingShift(CardGrade.II)).willReturn(10);
             case "MOMENTUM" -> given(rules.momentumBonus()).willReturn(10);
-            case "THREAD" -> {
-                given(weaverChainSaga.playThread(eq(GAME_ID), eq(ERA_NUMBER), any(), any(), any()))
-                        .willReturn(true);
-                given(rules.threadShift()).willReturn(10);
-            }
+            case "THREAD" -> given(rules.objectiveMarkThreadShift()).willReturn(10);
             default -> {
                 // These effects have no configured grade-dependent shift magnitude.
             }
@@ -3266,25 +3177,24 @@ class ReplayRoundActionsCommandHandlerTest {
                 assertThat(probabilityOf(event, target)).isEqualTo(60);
             case "THREAD" -> {
                 assertThat(probabilityOf(event, target)).isEqualTo(60);
-                then(weaverChainSaga)
-                        .should()
-                        .playThread(eq(GAME_ID), eq(ERA_NUMBER), any(), eq(event.id()), eq(target));
+                then(eraIndex).should().saveConnections(eq(GAME_ID), eq(ERA_NUMBER), any());
             }
             case "REWEAVE" ->
-                then(weaverChainSaga)
+                then(eraIndex)
                         .should()
-                        .playReweave(eq(GAME_ID), eq(ERA_NUMBER), any(), eq(event.id()), eq(target));
+                        .saveConnections(
+                                eq(GAME_ID),
+                                eq(ERA_NUMBER),
+                                argThat(state -> state.pending().equals(new Target(event.id(), target))));
             case "SUPPRESS", "COLLIDE" ->
                 assertThat(probabilityOf(event, target)).isEqualTo(40);
             case "MIMIC" -> assertThat(probabilityOf(event, target)).isEqualTo(70);
             case "SEAL" -> assertThat(event.outcomes().getFirst().sealed()).isTrue();
             case "ANNIHILATE" -> {
                 assertThat(event.isAnnihilated(target)).isTrue();
-                then(weaverChainSaga).should().annihilateOutcome(GAME_ID, ERA_NUMBER, event.id(), target);
                 assertThat(annihilationResolutions()).hasSize(1);
             }
-            case "CASCADE" ->
-                then(cascadeCarryForward).should().arm(eq(GAME_ID), eq(ERA_NUMBER), any(), eq(event.id()), eq(target));
+            case "CASCADE" -> then(cascadeCarryForward).shouldHaveNoInteractions();
             default -> throw new IllegalArgumentException("Unknown effect: " + effect);
         }
     }
@@ -3307,42 +3217,23 @@ class ReplayRoundActionsCommandHandlerTest {
 
     @Test
     void replay_annihilateTargetingAnAlreadyResolvedEvent_skipsItInsteadOfCrashingTheRound() {
-        // game-service does not restrict ANNIHILATE's target to the current era, so a client can legitimately
-        // name a past, already-resolved event; FutureEvent.annihilateOutcome throws for one. Regression for a
-        // round that used to crash entirely instead of just skipping the one stale action.
         var eventId = UUID.randomUUID();
         var outcomeId = UUID.randomUUID();
         var futureEvent = drafted(
                 eventId, outcome(outcomeId, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
         futureEvent.resolve(GAME_ID, ERA_NUMBER, FixedDraw.of(0));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, outcomeId)));
+        givenRound(2, List.of(specialAction("ANNIHILATE", eventId, outcomeId)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         then(futureEvents).should(never()).append(any(), any());
-        then(weaverChainSaga).should(never()).annihilateOutcome(any(), anyInt(), any(), any());
-    }
-
-    @Test
-    void replay_annihilate_notifiesWeaverChainSaga() {
-        var eventId = UUID.randomUUID();
-        var target = UUID.randomUUID();
-        var futureEvent =
-                drafted(eventId, outcome(target, 50), outcome(UUID.randomUUID(), 30), outcome(UUID.randomUUID(), 20));
-        given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, target)));
-
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
-
-        then(weaverChainSaga).should().annihilateOutcome(GAME_ID, ERA_NUMBER, eventId, target);
     }
 
     @Test
     void replay_foresightThenAnnihilate_routesErasedWeightToTheWrittenOutcome() {
         var w = writtenOutcomeFixture(50, 30, 20);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
-        givenRound(1, specialAction("FORESIGHT", w.eventId(), w.o3()));
+        givenRound(1, forecast(UUID.randomUUID(), ForesightMode.WRITE, w.eventId(), w.o3(), null));
         givenRound(2, specialAction("ANNIHILATE", w.eventId(), w.o1()));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
@@ -3363,8 +3254,7 @@ class ReplayRoundActionsCommandHandlerTest {
     @ValueSource(booleans = {true, false})
     void replay_sameRoundForesight_isWrittenBeforeAnnihilateInEitherBufferOrder(boolean foresightFirst) {
         var w = writtenOutcomeFixture(50, 30, 20);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
-        var foresight = specialAction("FORESIGHT", w.eventId(), w.o2());
+        var foresight = forecast(UUID.randomUUID(), ForesightMode.WRITE, w.eventId(), w.o2(), null);
         var annihilate = specialAction("ANNIHILATE", w.eventId(), w.o1());
         givenRound(2, foresightFirst ? List.of(foresight, annihilate) : List.of(annihilate, foresight));
 
@@ -3376,8 +3266,7 @@ class ReplayRoundActionsCommandHandlerTest {
     @Test
     void replay_routedErasure_isCappedAtTheCeiling() {
         var w = writtenOutcomeFixture(70, 25, 5);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
-        givenRound(1, specialAction("FORESIGHT", w.eventId(), w.o2()));
+        givenRound(1, forecast(UUID.randomUUID(), ForesightMode.WRITE, w.eventId(), w.o2(), null));
         givenRound(2, specialAction("ANNIHILATE", w.eventId(), w.o1()));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
@@ -3389,7 +3278,6 @@ class ReplayRoundActionsCommandHandlerTest {
     @Test
     void replay_annihilateWithoutForesight_isProportional() {
         var w = writtenOutcomeFixture(50, 30, 20);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
         givenRound(2, specialAction("ANNIHILATE", w.eventId(), w.o1()));
 
         replayAfterEarlierRounds(2);
@@ -3398,94 +3286,23 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void replay_laterForesight_doesNotReachBackToAnEarlierErasure() {
+    void replay_rejectsLateWritingBeforeEffects() {
         var w = writtenOutcomeFixture(50, 30, 20);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
-        givenRound(2, specialAction("ANNIHILATE", w.eventId(), w.o1()));
-        givenRound(3, specialAction("FORESIGHT", w.eventId(), w.o3()));
-
-        replayAfterEarlierRounds(2);
-        replayAfterEarlierRounds(3);
-
-        assertThat(w.weights()).containsExactly(0, 60, 40);
-    }
-
-    @Test
-    void replay_foresightAfterTheBetWindow_writesNothingAndRoutesErasureProportionally() {
-        var w = writtenOutcomeFixture(50, 30, 20);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
-        givenRound(
-                3,
-                List.of(
-                        specialAction("FORESIGHT", w.eventId(), w.o1()),
-                        specialAction("ANNIHILATE", w.eventId(), w.o1())));
-
-        replayAfterEarlierRounds(3);
-
-        assertThat(w.weights()).containsExactly(0, 60, 40);
-        then(futureEvents).should(never()).append(any(), any(OutcomeWritten.class));
-    }
-
-    @Test
-    void replay_foresightAfterTheBetWindow_doesNotUseUpTheEraAllowance() {
-        var first = writtenOutcomeFixture(50, 30, 20);
-        var second = writtenOutcomeFixture(50, 30, 20);
-        givenEraEvents(first, second);
-        givenRound(3, specialAction("FORESIGHT", first.eventId(), first.o3()));
-        givenRound(2, specialAction("FORESIGHT", second.eventId(), second.o2()));
-
-        plans.put(new Coordinate(GAME_ID, ERA_NUMBER, 1), SETTLED);
-        handler.replay(GAME_ID, ERA_NUMBER, 3);
-        assertThat(plans.get(new Coordinate(GAME_ID, ERA_NUMBER, 3)).settled()).isFalse();
-        handler.replay(GAME_ID, ERA_NUMBER, 2);
-        assertThat(plans.get(new Coordinate(GAME_ID, ERA_NUMBER, 3)).settled()).isTrue();
-
-        then(futureEvents).should(never()).append(eq(first.eventId()), any(OutcomeWritten.class));
-        then(futureEvents).should().append(second.eventId(), new OutcomeWritten(second.eventId(), second.o2(), 2));
-    }
-
-    @Test
-    void replay_foresightAfterTheBetWindow_isWrittenWhenTheWindowIsRoundThree() {
-        factionBetLatestRound = 3;
-        var w = writtenOutcomeFixture(50, 30, 20);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
-        givenRound(
-                3,
-                List.of(
-                        specialAction("FORESIGHT", w.eventId(), w.o3()),
-                        specialAction("ANNIHILATE", w.eventId(), w.o1())));
-
-        replayAfterEarlierRounds(3);
-
-        assertThat(w.weights()).containsExactly(0, 30, 70);
-        then(futureEvents).should().append(w.eventId(), new OutcomeWritten(w.eventId(), w.o3(), 3));
-    }
-
-    @ParameterizedTest
-    @CsvSource({"1,1,true", "1,2,false", "1,3,false", "2,2,true", "2,3,false", "3,3,true"})
-    void replay_foresightWritesOnlyWithinTheBetWindow(int window, int round, boolean written) {
-        factionBetLatestRound = window;
-        var w = writtenOutcomeFixture(50, 30, 20);
-        givenRound(round, specialAction("FORESIGHT", w.eventId(), w.o3()));
-
-        replayAfterEarlierRounds(round);
-
-        if (written) {
-            then(futureEvents).should().append(w.eventId(), new OutcomeWritten(w.eventId(), w.o3(), round));
-        } else {
-            then(futureEvents).should(never()).append(any(), any(OutcomeWritten.class));
-        }
+        givenRound(3, forecast(UUID.randomUUID(), ForesightMode.WRITE, w.eventId(), w.o3(), null));
+        assertThatThrownBy(() -> replayAfterEarlierRounds(3))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Invalid Foresight mode for objective round");
+        then(publisher).shouldHaveNoInteractions();
     }
 
     @Test
     void replay_nullifiedForesight_writesNothing() {
         var w = writtenOutcomeFixture(50, 30, 20);
         var prophet = UUID.randomUUID();
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
         givenRound(
                 2,
                 List.of(
-                        specialActionBy(prophet, "FORESIGHT", w.eventId(), w.o3()),
+                        forecast(prophet, ForesightMode.WRITE, w.eventId(), w.o3(), null),
                         nullifySpecials(UUID.randomUUID(), List.of(prophet)),
                         specialAction("ANNIHILATE", w.eventId(), w.o1())));
 
@@ -3498,10 +3315,11 @@ class ReplayRoundActionsCommandHandlerTest {
     @Test
     void replay_sealedWrittenOutcome_keepsItsWeight() {
         var w = writtenOutcomeFixture(50, 30, 20);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
         givenRound(
                 1,
-                List.of(specialAction("FORESIGHT", w.eventId(), w.o3()), specialAction("SEAL", w.eventId(), w.o3())));
+                List.of(
+                        forecast(UUID.randomUUID(), ForesightMode.WRITE, w.eventId(), w.o3(), null),
+                        specialAction("SEAL", w.eventId(), w.o3())));
         givenRound(2, specialAction("ANNIHILATE", w.eventId(), w.o1()));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
@@ -3513,30 +3331,13 @@ class ReplayRoundActionsCommandHandlerTest {
     @Test
     void replay_firstForesightStands() {
         var w = writtenOutcomeFixture(50, 30, 20);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
-        givenRound(1, specialAction("FORESIGHT", w.eventId(), w.o3()));
-        givenRound(2, specialAction("FORESIGHT", w.eventId(), w.o2()));
-        givenRound(3, specialAction("ANNIHILATE", w.eventId(), w.o1()));
+        givenRound(1, forecast(UUID.randomUUID(), ForesightMode.WRITE, w.eventId(), w.o3(), null));
+        givenRound(2, forecast(UUID.randomUUID(), ForesightMode.WRITE, w.eventId(), w.o2(), null));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
         replayAfterEarlierRounds(2);
-        replayAfterEarlierRounds(3);
-
-        assertThat(w.weights()).containsExactly(0, 30, 70);
+        assertThat(w.futureEvent().writtenOutcome().orElseThrow().outcomeId()).isEqualTo(w.o3());
         then(futureEvents).should(never()).append(any(), eq(new OutcomeWritten(w.eventId(), w.o2(), 2)));
-    }
-
-    @Test
-    void replay_ruleSwitchedOff_keepsProportionalRedistribution() {
-        var w = writtenOutcomeFixture(50, 30, 20);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(false);
-        givenRound(1, specialAction("FORESIGHT", w.eventId(), w.o3()));
-        givenRound(2, specialAction("ANNIHILATE", w.eventId(), w.o1()));
-
-        handler.replay(GAME_ID, ERA_NUMBER, 1);
-        replayAfterEarlierRounds(2);
-
-        assertThat(w.weights()).containsExactly(0, 60, 40);
     }
 
     @Test
@@ -3544,36 +3345,14 @@ class ReplayRoundActionsCommandHandlerTest {
         var first = writtenOutcomeFixture(50, 30, 20);
         var second = writtenOutcomeFixture(50, 30, 20);
         givenEraEvents(first, second);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
-        givenRound(1, specialAction("FORESIGHT", first.eventId(), first.o3()));
-        givenRound(2, specialAction("FORESIGHT", second.eventId(), second.o3()));
-        givenRound(3, specialAction("ANNIHILATE", second.eventId(), second.o1()));
+        givenRound(1, forecast(UUID.randomUUID(), ForesightMode.WRITE, first.eventId(), first.o3(), null));
+        givenRound(2, forecast(UUID.randomUUID(), ForesightMode.WRITE, second.eventId(), second.o3(), null));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
         replayAfterEarlierRounds(2);
-        replayAfterEarlierRounds(3);
-
-        assertThat(second.weights()).containsExactly(0, 60, 40);
+        assertThat(second.futureEvent().writtenOutcome()).isEmpty();
         then(futureEvents).should().append(first.eventId(), new OutcomeWritten(first.eventId(), first.o3(), 1));
         then(futureEvents).should(never()).append(eq(second.eventId()), any(OutcomeWritten.class));
-    }
-
-    @Test
-    void replay_secondEventOfTheEra_isWrittenUnderACapOfTwo() {
-        writingsPerEra = 2;
-        var first = writtenOutcomeFixture(50, 30, 20);
-        var second = writtenOutcomeFixture(50, 30, 20);
-        givenEraEvents(first, second);
-        given(rules.erasedWeightToWrittenOutcome()).willReturn(true);
-        givenRound(1, specialAction("FORESIGHT", first.eventId(), first.o3()));
-        givenRound(2, specialAction("FORESIGHT", second.eventId(), second.o3()));
-        givenRound(3, specialAction("ANNIHILATE", second.eventId(), second.o1()));
-
-        handler.replay(GAME_ID, ERA_NUMBER, 1);
-        replayAfterEarlierRounds(2);
-        replayAfterEarlierRounds(3);
-
-        assertThat(second.weights()).containsExactly(0, 30, 70);
     }
 
     @Test
@@ -3585,9 +3364,9 @@ class ReplayRoundActionsCommandHandlerTest {
         givenRound(
                 1,
                 List.of(
-                        specialActionBy(prophet, "FORESIGHT", first.eventId(), first.o3()),
+                        forecast(prophet, ForesightMode.WRITE, first.eventId(), first.o3(), null),
                         nullifySpecials(UUID.randomUUID(), List.of(prophet))));
-        givenRound(2, specialActionBy(prophet, "FORESIGHT", second.eventId(), second.o2()));
+        givenRound(2, forecast(prophet, ForesightMode.WRITE, second.eventId(), second.o2(), null));
 
         handler.replay(GAME_ID, ERA_NUMBER, 1);
         replayAfterEarlierRounds(2);
@@ -3597,20 +3376,17 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     private void givenEraEvents(WrittenOutcomeFixture... fixtures) {
-        var indexed = new ArrayList<FutureEventEraIndexPort.IndexedEventId>();
-        for (int index = 0; index < fixtures.length; index++) {
-            indexed.add(new FutureEventEraIndexPort.IndexedEventId(fixtures[index].eventId(), index));
+        var writings = new HashMap<Integer, Writing>();
+        lenient()
+                .when(eraIndex.writing(eq(GAME_ID), anyInt()))
+                .thenAnswer(call -> Optional.ofNullable(writings.get(call.getArgument(1, Integer.class))));
+        lenient()
+                .doAnswer(call -> writings.put(call.getArgument(1), call.getArgument(2)))
+                .when(eraIndex)
+                .saveWriting(eq(GAME_ID), anyInt(), any());
+        for (var fixture : fixtures) {
+            opening.put(fixture.eventId(), EraOpeningPublished.Event.snapshot(fixture.futureEvent()));
         }
-        lenient().when(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER)).thenReturn(List.copyOf(indexed));
-    }
-
-    @Test
-    void replay_foresightWithoutTargets_writesNothing() {
-        givenRound(1, specialAction("FORESIGHT", null, null));
-
-        handler.replay(GAME_ID, ERA_NUMBER, 1);
-
-        then(futureEvents).shouldHaveNoInteractions();
     }
 
     private WrittenOutcomeFixture writtenOutcomeFixture(int first, int second, int third) {
@@ -3633,8 +3409,30 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     private void givenRound(int era, int round, List<BufferedAction> actions) {
+        openTargets(actions);
         var mask = FrozenRound.cancellationsFor(actions);
         plans.put(new Coordinate(GAME_ID, era, round), Handoff.EMPTY.receive(new FrozenRound(actions, mask)));
+    }
+
+    private final Map<UUID, EraOpeningPublished.Event> opening = new HashMap<>();
+    private final Set<UUID> seats = new java.util.LinkedHashSet<>();
+
+    private void openTargets(List<BufferedAction> actions) {
+        for (var action : actions) {
+            seats.add(action.playerId());
+            if (action.targetEventId() != null) {
+                opening.putIfAbsent(
+                        action.targetEventId(), new EraOpeningPublished.Event(action.targetEventId(), List.of()));
+            }
+            for (var id : action.targetEventIds()) {
+                opening.putIfAbsent(id, new EraOpeningPublished.Event(id, List.of()));
+            }
+        }
+        if (!seats.isEmpty()) {
+            lenient()
+                    .when(eraIndex.objectiveRules(GAME_ID))
+                    .thenReturn(Optional.of(new FutureEventEraIndexPort.ObjectiveRules(5, List.copyOf(seats))));
+        }
     }
 
     /** One event whose stored state the mocked repository hands back to every round's replay. */
@@ -3646,21 +3444,20 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void replay_nullifiedAnnihilate_neverNotifiesWeaverChainSaga() {
+    void replay_nullifiedAnnihilate_neverLoadsTheEvent() {
         var eventId = UUID.randomUUID();
         var target = UUID.randomUUID();
         var annihilatingPlayer = UUID.randomUUID();
         var nullifyingPlayer = UUID.randomUUID();
         givenRound(
-                ROUND_NUMBER,
+                2,
                 List.of(
                         specialActionBy(annihilatingPlayer, "ANNIHILATE", eventId, target),
                         nullifySpecials(nullifyingPlayer, List.of(annihilatingPlayer))));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         then(futureEvents).should(never()).findById(eventId);
-        then(weaverChainSaga).should(never()).annihilateOutcome(any(), anyInt(), any(), any());
     }
 
     @Test
@@ -3671,13 +3468,13 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId))
                 .willReturn(drafted(
                         eventId, outcome(UUID.randomUUID(), 33), outcome(UUID.randomUUID(), 33), outcome(leader, 34)));
-        givenRound(ROUND_NUMBER, List.of(specialActionBy(player, "ANNIHILATE", eventId, leader)));
+        givenRound(2, List.of(specialActionBy(player, "ANNIHILATE", eventId, leader)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         assertThat(annihilationResolutions())
                 .containsExactly(new AnnihilationResolved(
-                        GAME_ID, ERA_NUMBER, ROUND_NUMBER, player, eventId, leader, true, true, false));
+                        GAME_ID, ERA_NUMBER, 2, player, eventId, leader, true, true, false, true));
     }
 
     @Test
@@ -3691,24 +3488,20 @@ class ReplayRoundActionsCommandHandlerTest {
         var event = drafted(eventId, outcome(a, 40), outcome(b, 35), outcome(c, 25));
         given(futureEvents.findById(eventId)).willReturn(event);
         givenRound(
-                ROUND_NUMBER,
+                2,
                 List.of(
                         specialActionBy(eraser, "ANNIHILATE", eventId, b),
                         specialActionBy(weaver, "TAPESTRY", null, null)));
-        given(weaverChainSaga.blockAnnihilate(GAME_ID, ERA_NUMBER, eventId, b)).willReturn(true);
+        pending(weaver, eventId, b, false);
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
-        var order = inOrder(weaverChainSaga);
-        order.verify(weaverChainSaga).playTapestry(GAME_ID, ERA_NUMBER, weaver);
-        order.verify(weaverChainSaga).blockAnnihilate(GAME_ID, ERA_NUMBER, eventId, b);
-        then(weaverChainSaga).should(never()).annihilateOutcome(any(), anyInt(), any(), any());
         then(futureEvents).should(never()).append(any(), any());
         assertThat(event.isEligible(b)).isTrue();
         assertThat(event.outcomes()).extracting(Outcome::probability).containsExactly(40, 35, 25);
         assertThat(annihilationResolutions())
                 .containsExactly(new AnnihilationResolved(
-                        GAME_ID, ERA_NUMBER, ROUND_NUMBER, eraser, eventId, b, false, false, true));
+                        GAME_ID, ERA_NUMBER, 2, eraser, eventId, b, false, false, true, false));
     }
 
     @Test
@@ -3722,40 +3515,39 @@ class ReplayRoundActionsCommandHandlerTest {
         var event = drafted(eventId, outcome(a, 40), outcome(protectedOutcome, 35), outcome(unprotectedOutcome, 25));
         given(futureEvents.findById(eventId)).willReturn(event);
         givenRound(
-                ROUND_NUMBER,
+                2,
                 List.of(
                         specialActionBy(blockedEraser, "ANNIHILATE", eventId, protectedOutcome),
                         specialActionBy(otherEraser, "ANNIHILATE", eventId, unprotectedOutcome)));
-        given(weaverChainSaga.blockAnnihilate(eq(GAME_ID), eq(ERA_NUMBER), eq(eventId), any(UUID.class)))
-                .willAnswer(invocation -> protectedOutcome.equals(invocation.getArgument(3)));
+        pending(UUID.randomUUID(), eventId, protectedOutcome, true);
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         assertThat(event.isEligible(protectedOutcome)).isTrue();
         assertThat(event.isAnnihilated(unprotectedOutcome)).isTrue();
         assertThat(probabilityOf(event, unprotectedOutcome)).isZero();
-        then(weaverChainSaga).should(never()).annihilateOutcome(GAME_ID, ERA_NUMBER, eventId, protectedOutcome);
-        then(weaverChainSaga).should().annihilateOutcome(GAME_ID, ERA_NUMBER, eventId, unprotectedOutcome);
         assertThat(annihilationResolutions())
                 .containsExactlyInAnyOrder(
                         new AnnihilationResolved(
                                 GAME_ID,
                                 ERA_NUMBER,
-                                ROUND_NUMBER,
+                                2,
                                 blockedEraser,
                                 eventId,
                                 protectedOutcome,
                                 false,
                                 false,
-                                true),
+                                true,
+                                false),
                         new AnnihilationResolved(
                                 GAME_ID,
                                 ERA_NUMBER,
-                                ROUND_NUMBER,
+                                2,
                                 otherEraser,
                                 eventId,
                                 unprotectedOutcome,
                                 true,
+                                false,
                                 false,
                                 false));
     }
@@ -3770,9 +3562,9 @@ class ReplayRoundActionsCommandHandlerTest {
                         outcome(trailing, 33),
                         outcome(UUID.randomUUID(), 33),
                         outcome(UUID.randomUUID(), 34)));
-        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, trailing)));
+        givenRound(2, List.of(specialAction("ANNIHILATE", eventId, trailing)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         assertThat(annihilationResolutions())
                 .extracting(AnnihilationResolved::erased, AnnihilationResolved::wasLeading)
@@ -3786,9 +3578,9 @@ class ReplayRoundActionsCommandHandlerTest {
         given(futureEvents.findById(eventId))
                 .willReturn(drafted(
                         eventId, outcome(tied, 40), outcome(UUID.randomUUID(), 40), outcome(UUID.randomUUID(), 20)));
-        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, tied)));
+        givenRound(2, List.of(specialAction("ANNIHILATE", eventId, tied)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         assertThat(annihilationResolutions())
                 .extracting(AnnihilationResolved::erased, AnnihilationResolved::wasLeading)
@@ -3805,9 +3597,9 @@ class ReplayRoundActionsCommandHandlerTest {
                         new Outcome(erased, "outcome", 60, false, true),
                         outcome(UUID.randomUUID(), 20),
                         outcome(UUID.randomUUID(), 20)));
-        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, erased)));
+        givenRound(2, List.of(specialAction("ANNIHILATE", eventId, erased)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         assertThat(annihilationResolutions())
                 .extracting(AnnihilationResolved::erased, AnnihilationResolved::wasLeading)
@@ -3828,12 +3620,11 @@ class ReplayRoundActionsCommandHandlerTest {
                                 new Outcome(UUID.randomUUID(), "erased-b", 30, false, true),
                                 new Outcome(UUID.randomUUID(), "erased-c", 20, false, true)))));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        givenRound(ROUND_NUMBER, List.of(specialActionBy(player, "ANNIHILATE", eventId, lastLive)));
+        givenRound(2, List.of(specialActionBy(player, "ANNIHILATE", eventId, lastLive)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         then(futureEvents).should(never()).append(any(), any());
-        then(weaverChainSaga).should(never()).annihilateOutcome(any(), anyInt(), any(), any());
         assertThat(annihilationResolutions()).isEmpty();
         assertThat(specialRejections())
                 .extracting(
@@ -3858,9 +3649,9 @@ class ReplayRoundActionsCommandHandlerTest {
                                 new Outcome(UUID.randomUUID(), "other", 30),
                                 new Outcome(UUID.randomUUID(), "erased", 20, false, true)))));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, target)));
+        givenRound(2, List.of(specialAction("ANNIHILATE", eventId, target)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         then(futureEvents).should().append(eq(eventId), any(OutcomeAnnihilated.class));
         assertThat(annihilationResolutions())
@@ -3882,16 +3673,15 @@ class ReplayRoundActionsCommandHandlerTest {
                                 new Outcome(UUID.randomUUID(), "live-b", 30),
                                 new Outcome(UUID.randomUUID(), "live-c", 20)))));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        givenRound(ROUND_NUMBER, List.of(specialAction("ANNIHILATE", eventId, erased)));
+        givenRound(2, List.of(specialAction("ANNIHILATE", eventId, erased)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         assertThat(annihilationResolutions())
                 .extracting(AnnihilationResolved::erased, AnnihilationResolved::wasLeading)
                 .containsExactly(tuple(false, false));
         assertThat(specialRejections()).isEmpty();
         then(futureEvents).should(never()).append(any(), any());
-        then(weaverChainSaga).should(never()).annihilateOutcome(any(), anyInt(), any(), any());
     }
 
     @Test
@@ -3910,9 +3700,9 @@ class ReplayRoundActionsCommandHandlerTest {
             var arrival = List.of(
                     specialActionBy(leaderPlayer, "ANNIHILATE", eventId, leader),
                     specialActionBy(trailingPlayer, "ANNIHILATE", eventId, trailing));
-            givenRound(ROUND_NUMBER, leaderFirst ? arrival : arrival.reversed());
+            givenRound(2, leaderFirst ? arrival : arrival.reversed());
 
-            handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+            replayAfterEarlierRounds(2);
 
             // Erasing both would leave the third outcome alone at 100%, so neither applies whichever came first.
             assertThat(annihilationResolutions()).isEmpty();
@@ -3929,12 +3719,12 @@ class ReplayRoundActionsCommandHandlerTest {
         var eventId = UUID.randomUUID();
         var annihilatingPlayer = UUID.randomUUID();
         givenRound(
-                ROUND_NUMBER,
+                2,
                 List.of(
                         specialActionBy(annihilatingPlayer, "ANNIHILATE", eventId, UUID.randomUUID()),
                         nullifySpecials(UUID.randomUUID(), List.of(annihilatingPlayer))));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         assertThat(annihilationResolutions()).isEmpty();
     }
@@ -3956,15 +3746,14 @@ class ReplayRoundActionsCommandHandlerTest {
                                 new Outcome(UUID.randomUUID(), "erased", 20, false, true)))));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
         givenRound(
-                ROUND_NUMBER,
+                2,
                 List.of(
                         specialActionBy(firstPlayer, "ANNIHILATE", eventId, first),
                         specialActionBy(secondPlayer, "ANNIHILATE", eventId, second)));
 
-        handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
+        replayAfterEarlierRounds(2);
 
         then(futureEvents).should(never()).append(any(), any());
-        then(weaverChainSaga).should(never()).annihilateOutcome(any(), anyInt(), any(), any());
         assertThat(annihilationResolutions()).isEmpty();
         assertThat(specialRejections())
                 .extracting(
@@ -3978,7 +3767,7 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
-    void replay_cascade_armsCarryForwardWithoutImmediatelyErasingTheOutcome() {
+    void replay_cascadeDoesNotArmForLiveOutcome() {
         var eventId = UUID.randomUUID();
         var target = UUID.randomUUID();
         var player = UUID.randomUUID();
@@ -3989,7 +3778,7 @@ class ReplayRoundActionsCommandHandlerTest {
 
         handler.replay(GAME_ID, ERA_NUMBER, ROUND_NUMBER);
 
-        then(cascadeCarryForward).should().arm(GAME_ID, ERA_NUMBER, player, eventId, target);
+        then(cascadeCarryForward).shouldHaveNoInteractions();
         then(futureEvents).should().findById(eventId);
         then(futureEvents).should(never()).append(any(), any());
     }
@@ -4397,8 +4186,10 @@ class ReplayRoundActionsCommandHandlerTest {
                 .toList();
     }
 
-    private static FutureEvent drafted(UUID id, Outcome... outcomes) {
-        return FutureEvent.replay(id, List.of(new FutureEventDrafted(id, List.of(outcomes))));
+    private FutureEvent drafted(UUID id, Outcome... outcomes) {
+        var event = FutureEvent.replay(id, List.of(new FutureEventDrafted(id, List.of(outcomes))));
+        opening.put(id, EraOpeningPublished.Event.snapshot(event));
+        return event;
     }
 
     private static Outcome outcome(UUID outcomeId, int probability) {
