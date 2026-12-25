@@ -73,6 +73,7 @@ import io.github.temporalrift.timeline.domain.futureevent.ProbabilityBand;
 import io.github.temporalrift.timeline.domain.futureevent.ProbabilityShift;
 import io.github.temporalrift.timeline.domain.futureevent.SimultaneousShift;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
+import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
@@ -112,6 +113,9 @@ class ReplayRoundActionsCommandHandlerTest {
 
     @Mock
     FutureEventEraIndexPort eraIndex;
+
+    @Mock
+    EraPlayersPort eraPlayers;
 
     @Mock
     ScanEntitlementPort scanEntitlements;
@@ -162,6 +166,7 @@ class ReplayRoundActionsCommandHandlerTest {
                 resolveEra,
                 futureEvents,
                 eraIndex,
+                eraPlayers,
                 scanEntitlements,
                 cascadeCarryForward,
                 rules,
@@ -169,6 +174,31 @@ class ReplayRoundActionsCommandHandlerTest {
                 () -> 2,
                 publisher,
                 clock);
+    }
+
+    @Test
+    void endGameDropsOnlyThePendingTargetAndGuard() {
+        var player = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var outcome = UUID.randomUUID();
+        pending(player, event, outcome, true);
+        given(eraPlayers.findLatestEraNumber(GAME_ID)).willReturn(Optional.of(ERA_NUMBER));
+
+        handler.endGame(GAME_ID);
+
+        then(handoffs).should().retireThrough(GAME_ID, Integer.MAX_VALUE);
+        var saved = ArgumentCaptor.forClass(WeaverConnections.class);
+        then(eraIndex).should().saveConnections(eq(GAME_ID), eq(ERA_NUMBER), saved.capture());
+        assertThat(saved.getValue().pending()).isNull();
+        assertThat(saved.getValue().guarded()).isFalse();
+        assertThat(saved.getValue().lineage().active()).hasSize(2);
+        then(publisher)
+                .should()
+                .publish(argThat(message -> message.payload()
+                                instanceof
+                                io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished fact
+                        && fact.pendingLink() == null
+                        && fact.activeLinks().size() == 2));
     }
 
     @Test

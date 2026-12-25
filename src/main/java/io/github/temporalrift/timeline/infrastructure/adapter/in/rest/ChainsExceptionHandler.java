@@ -9,7 +9,6 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import io.github.temporalrift.timeline.domain.membership.NotGameParticipantException;
 import io.github.temporalrift.timeline.domain.membership.NotWeaverException;
 import io.github.temporalrift.timeline.domain.weaverchain.ChainNotFoundException;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverChainNotFoundException;
 import io.github.temporalrift.timeline.shared.ProblemDetails;
 import io.github.temporalrift.timeline.shared.RestAdviceOrder;
 
@@ -29,11 +28,6 @@ class ChainsExceptionHandler {
 
     @ExceptionHandler(ChainNotFoundException.class)
     ProblemDetail handleChainNotFound(ChainNotFoundException ex) {
-        return ProblemDetails.of(HttpStatus.NOT_FOUND, ex.getMessage(), "404-02");
-    }
-
-    @ExceptionHandler(WeaverChainNotFoundException.class)
-    ProblemDetail handleWeaverChainNotFound(WeaverChainNotFoundException ex) {
         return ProblemDetails.of(HttpStatus.NOT_FOUND, ex.getMessage(), "404-02");
     }
 }

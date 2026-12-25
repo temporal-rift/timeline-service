@@ -31,7 +31,6 @@ import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.E
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
 import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverPublicationState;
 
@@ -49,9 +48,6 @@ class TimelineEventPublisherAdapterTest {
     @Mock
     WeaverPublicationStore publications;
 
-    @Mock
-    WeaverChainRepository chains;
-
     TimelineEventPublisherAdapter adapter;
 
     private static final ValidatorFactory VALIDATOR_FACTORY = Validation.buildDefaultValidatorFactory();
@@ -64,7 +60,7 @@ class TimelineEventPublisherAdapterTest {
     @BeforeEach
     void setUp() {
         adapter = new TimelineEventPublisherAdapter(
-                applicationEventPublisher, mapper, VALIDATOR_FACTORY.getValidator(), publications, chains);
+                applicationEventPublisher, mapper, VALIDATOR_FACTORY.getValidator(), publications);
         var state = new WeaverPublicationState();
         var evidence = state.evidence(1).observed(1).observed(2).observed(3);
         given(publications.lock(any())).willReturn(state.recordEvidence(1, evidence));

@@ -13,7 +13,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import io.github.temporalrift.timeline.application.port.in.GetChainUseCase;
+import io.github.temporalrift.timeline.domain.membership.GameMembership;
+import io.github.temporalrift.timeline.domain.membership.MemberFaction;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
+import io.github.temporalrift.timeline.domain.port.out.GameMembershipPort;
 
 /** Kafka replay must preserve the pre-draw lineage even when a different outcome wins. */
 @TimelineServiceIntegrationTest
@@ -25,6 +29,12 @@ class WeaverChainConflictIT {
 
     @Autowired
     FutureEventEraIndexPort index;
+
+    @Autowired
+    GetChainUseCase query;
+
+    @Autowired
+    GameMembershipPort memberships;
 
     @Autowired
     GameEventsTestPublisher publisher;
@@ -49,6 +59,7 @@ class WeaverChainConflictIT {
     @Test
     void matchingThreadsConfirmBeforeDrawAndTapestryBlocksTheFirstFeasibleErasure() {
         publisher.gameStarted(game, List.of(weaver, eraser));
+        memberships.save(new GameMembership(game, weaver, MemberFaction.WEAVERS));
         for (int era = 1; era <= 3; era++) {
             var leader = UUID.randomUUID();
             var event = open(era, leader);
@@ -67,6 +78,10 @@ class WeaverChainConflictIT {
             assertThat(state.lineage().history()).hasSize(era);
             assertThat(state.lineage().active()).hasSize(era);
             assertThat(state.lineage().active().getLast().outcomeId()).isEqualTo(leader);
+            var visible = query.get(game, weaver);
+            assertThat(visible.links()).isEqualTo(state.lineage().active());
+            assertThat(visible.pendingLink()).isNull();
+            assertThat(visible.protectionArmed()).isFalse();
             if (era > 1) {
                 assertThat(state.matches()).containsExactly(event);
             }

@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.kafka;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
@@ -14,26 +15,14 @@ import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.stereotype.Component;
 
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.EraResolutionCompletedPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.OutcomeTarget;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainState;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainStatus;
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
-import io.github.temporalrift.timeline.domain.event.ChainBrokenEvent;
-import io.github.temporalrift.timeline.domain.event.ChainCompletedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainLinkAddedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainLinkInvalidatedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainLinkThreadedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainProtectionArmedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainProtectionConsumedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainReAnchoredEvent;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.ForesightReservationChanged;
 import io.github.temporalrift.timeline.domain.event.ForesightWritingStateChanged;
-import io.github.temporalrift.timeline.domain.event.InvalidationCause;
 import io.github.temporalrift.timeline.domain.event.MimicCopyResolved;
 import io.github.temporalrift.timeline.domain.event.OutcomeApplied;
 import io.github.temporalrift.timeline.domain.event.ParadoxCascaded;
@@ -50,10 +39,7 @@ import io.github.temporalrift.timeline.domain.event.ThreadRejectedEvent;
 import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
 import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
-import io.github.temporalrift.timeline.domain.weaverchain.ChainLink;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverPublicationState;
 
 /**
  * Driven adapter that fulfils the {@link TimelineEventPublisher} port.
@@ -70,16 +56,13 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
     private final TimelineEventWireMapper mapper;
     private final Validator validator;
     private final WeaverPublicationStore publications;
-    private final WeaverChainRepository chains;
 
     TimelineEventPublisherAdapter(
             ApplicationEventPublisher applicationEventPublisher,
             TimelineEventWireMapper mapper,
             Validator validator,
-            WeaverPublicationStore publications,
-            WeaverChainRepository chains) {
+            WeaverPublicationStore publications) {
         this.publications = publications;
-        this.chains = chains;
         this.applicationEventPublisher = applicationEventPublisher;
         this.mapper = mapper;
         this.validator = validator;
@@ -115,30 +98,8 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
                 recordEvidence(e.gameId(), e.eraNumber(), evidence -> evidence.copy(event.eventId()));
                 publish("MimicCopyResolved", mapper.toWire(e), event);
             }
-            case ChainLinkThreadedEvent e ->
-                publish(
-                        "ChainLinkThreaded",
-                        mapper.toWire(e, snapshot(event, e.chainId(), e.eraNumber(), false)),
-                        event);
-            case ChainLinkAddedEvent e ->
-                publish("ChainLinkAdded", mapper.toWire(e, snapshot(event, e.chainId(), e.eraNumber(), true)), event);
-            case ChainCompletedEvent e ->
-                publish("ChainCompleted", mapper.toWire(e, snapshot(event, e.chainId(), e.eraNumber(), true)), event);
-            case ChainBrokenEvent e ->
-                publish("ChainBroken", mapper.toWire(e, snapshot(event, e.chainId(), e.eraNumber(), true)), event);
-            case ChainLinkInvalidatedEvent e ->
-                publish(
-                        "ChainLinkInvalidated",
-                        mapper.toWire(
-                                e,
-                                snapshot(event, e.chainId(), e.eraNumber(), e.cause() != InvalidationCause.GAME_ENDED)),
-                        event);
             case ThreadRejectedEvent e -> publish("ThreadRejected", mapper.toWire(e), event);
             case SpecialRejectedEvent e -> publish("SpecialRejected", mapper.toWire(e), event);
-            case ChainProtectionArmedEvent e -> publish("ChainProtectionArmed", mapper.toWire(e), event);
-            case ChainProtectionConsumedEvent e -> publish("ChainProtectionConsumed", mapper.toWire(e), event);
-            case ChainReAnchoredEvent e ->
-                publish("ChainReAnchored", mapper.toWire(e, snapshot(event, e.chainId(), e.eraNumber(), false)), event);
             case CascadeCarriedForwardEvent e -> publish("CascadeCarriedForward", mapper.toWire(e), event);
             case ResolutionFailed e -> publish("ResolutionFailed", mapper.toWire(e), event);
             default ->
@@ -164,36 +125,13 @@ class TimelineEventPublisherAdapter implements TimelineEventPublisher {
             throw new IllegalStateException("Cannot close an era before all rounds have been replayed");
         }
         publications.save(event.gameId(), state.close(event.eraNumber()));
-        return mapper.toWire(event, state.manifest(event.eraNumber()), evidence.actions(), evidence.copies());
+        return mapper.toWire(event, List.of(), evidence.actions(), evidence.copies());
     }
 
     private long revision(WeaverConnectionStatePublished event) {
         var state = publications.lock(event.gameId()).connect(event);
         publications.save(event.gameId(), state);
         return state.connections().get(event.eraNumber()).revision();
-    }
-
-    private PublicChainState snapshot(TimelineEventEnvelope<?> event, UUID chainId, int era, boolean scoring) {
-        var state = publications.lock(event.gameId());
-        var chain = chains.findById(chainId);
-        var confirmed = chain.links().stream().map(ChainLink::eventId).toList();
-        var pending = chain.pendingLink();
-        var view = new WeaverPublicationState.Snapshot(
-                chainId,
-                chain.status().name(),
-                confirmed,
-                pending == null
-                        ? null
-                        : new WeaverConnectionStatePublished.Target(pending.eventId(), pending.outcomeId()));
-        var next = state.advance(view, era, scoring ? event.eventId() : null);
-        publications.save(event.gameId(), next);
-        return new PublicChainState(
-                next.revision(),
-                chainId,
-                PublicChainStatus.valueOf(view.status()),
-                confirmed.size(),
-                confirmed,
-                pending == null ? null : new OutcomeTarget(pending.eventId(), pending.outcomeId()));
     }
 
     private void publish(String eventType, Object payload, TimelineEventEnvelope<?> event) {

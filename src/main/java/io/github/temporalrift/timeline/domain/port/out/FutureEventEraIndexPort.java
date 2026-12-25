@@ -53,6 +53,9 @@ public interface FutureEventEraIndexPort {
 
     Optional<EraOpeningPublished> opening(UUID gameId, int eraNumber);
 
+    Optional<WeaverConnections> readConnections(UUID gameId, int eraNumber);
+
+    /** Locks the era for a connection update. */
     Optional<WeaverConnections> connections(UUID gameId, int eraNumber);
 
     void saveConnections(UUID gameId, int eraNumber, WeaverConnections state);

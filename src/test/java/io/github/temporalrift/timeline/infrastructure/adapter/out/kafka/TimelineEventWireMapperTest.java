@@ -4,25 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import java.util.UUID;
-import java.util.stream.IntStream;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainState;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainStatus;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
-import io.github.temporalrift.timeline.domain.event.ChainBrokenEvent;
-import io.github.temporalrift.timeline.domain.event.ChainCompletedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainLinkAddedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainLinkInvalidatedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainLinkThreadedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainProtectionArmedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainProtectionConsumedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainReAnchoredEvent;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
-import io.github.temporalrift.timeline.domain.event.InvalidationCause;
 import io.github.temporalrift.timeline.domain.event.OutcomeApplied;
 import io.github.temporalrift.timeline.domain.event.ParadoxCascaded;
 import io.github.temporalrift.timeline.domain.event.ParadoxResolved;
@@ -152,138 +140,6 @@ class TimelineEventWireMapperTest {
     }
 
     @Test
-    void toWire_chainLinkThreaded_mapsEveryField() {
-        var gameId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var eventId = UUID.randomUUID();
-        var outcomeId = UUID.randomUUID();
-        var event = new ChainLinkThreadedEvent(gameId, 2, chainId, playerId, eventId, outcomeId);
-
-        var wire = mapper.toWire(event, null);
-
-        assertThat(wire.gameId()).isEqualTo(gameId);
-        assertThat(wire.eraNumber()).isEqualTo(2);
-        assertThat(wire.chainId()).isEqualTo(chainId);
-        assertThat(wire.playerId()).isEqualTo(playerId);
-        assertThat(wire.eventId()).isEqualTo(eventId);
-        assertThat(wire.outcomeId()).isEqualTo(outcomeId);
-    }
-
-    @Test
-    void toWire_chainLinkAdded_mapsEveryField() {
-        var gameId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var linkedEventId = UUID.randomUUID();
-        var linkedOutcomeId = UUID.randomUUID();
-        var previousLinkEventId = UUID.randomUUID();
-        var event = new ChainLinkAddedEvent(
-                gameId, chainId, playerId, linkedEventId, linkedOutcomeId, 2, previousLinkEventId, 3);
-
-        var wire = mapper.toWire(event, null);
-
-        assertThat(wire.gameId()).isEqualTo(gameId);
-        assertThat(wire.chainId()).isEqualTo(chainId);
-        assertThat(wire.playerId()).isEqualTo(playerId);
-        assertThat(wire.linkedEventId()).isEqualTo(linkedEventId);
-        assertThat(wire.linkedOutcomeId()).isEqualTo(linkedOutcomeId);
-        assertThat(wire.chainLength()).isEqualTo(2);
-        assertThat(wire.previousLinkEventId()).isEqualTo(previousLinkEventId);
-        assertThat(wire.eraNumber()).isEqualTo(3);
-    }
-
-    @Test
-    void fullFourLinkChainPreservesHistoryWithinTwoKibibytes() {
-        var links = IntStream.rangeClosed(2, 5)
-                .mapToObj(era -> new ChainCompletedEvent.ChainLinkEntry(UUID.randomUUID(), UUID.randomUUID(), era))
-                .toList();
-        var chain = UUID.randomUUID();
-        var event = new ChainCompletedEvent(UUID.randomUUID(), 5, chain, UUID.randomUUID(), links);
-        var ids =
-                links.stream().map(ChainCompletedEvent.ChainLinkEntry::eventId).toList();
-        var state = new PublicChainState(Long.MAX_VALUE, chain, PublicChainStatus.COMPLETED, 4, ids, null);
-        var wire = mapper.toWire(event, state);
-        var json = JsonMapper.builder().build();
-        var bytes = json.writeValueAsBytes(wire);
-        assertThat(bytes).hasSizeLessThan(2048);
-        assertThat(json.readValue(bytes, wire.getClass())).isEqualTo(wire);
-    }
-
-    @Test
-    void toWire_chainCompleted_mapsLinksWithEras() {
-        var gameId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var firstEvent = UUID.randomUUID();
-        var firstOutcome = UUID.randomUUID();
-        var event = new ChainCompletedEvent(
-                gameId,
-                3,
-                chainId,
-                playerId,
-                List.of(new ChainCompletedEvent.ChainLinkEntry(firstEvent, firstOutcome, 1)));
-
-        var wire = mapper.toWire(event, null);
-
-        assertThat(wire.gameId()).isEqualTo(gameId);
-        assertThat(wire.eraNumber()).isEqualTo(3);
-        assertThat(wire.chainId()).isEqualTo(chainId);
-        assertThat(wire.playerId()).isEqualTo(playerId);
-        assertThat(wire.links()).hasSize(1);
-        assertThat(wire.links().get(0).eventId()).isEqualTo(firstEvent);
-        assertThat(wire.links().get(0).outcomeId()).isEqualTo(firstOutcome);
-        assertThat(wire.links().get(0).eraNumber()).isEqualTo(1);
-    }
-
-    @Test
-    void toWire_chainBroken_mapsEveryField() {
-        var gameId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var paradoxId = UUID.randomUUID();
-        var event = new ChainBrokenEvent(gameId, 2, chainId, playerId, paradoxId, 2);
-
-        var wire = mapper.toWire(event, null);
-
-        assertThat(wire.gameId()).isEqualTo(gameId);
-        assertThat(wire.eraNumber()).isEqualTo(2);
-        assertThat(wire.chainId()).isEqualTo(chainId);
-        assertThat(wire.playerId()).isEqualTo(playerId);
-        assertThat(wire.paradoxId()).isEqualTo(paradoxId);
-        assertThat(wire.chainLengthAtBreak()).isEqualTo(2);
-    }
-
-    @Test
-    void toWire_chainLinkInvalidated_mapsEveryField() {
-        var gameId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var invalidatedEventId = UUID.randomUUID();
-        var invalidatedOutcomeId = UUID.randomUUID();
-        var event = new ChainLinkInvalidatedEvent(
-                gameId,
-                2,
-                chainId,
-                playerId,
-                invalidatedEventId,
-                invalidatedOutcomeId,
-                1,
-                InvalidationCause.RESOLVED_DIFFERENTLY);
-
-        var wire = mapper.toWire(event, null);
-
-        assertThat(wire.gameId()).isEqualTo(gameId);
-        assertThat(wire.eraNumber()).isEqualTo(2);
-        assertThat(wire.chainId()).isEqualTo(chainId);
-        assertThat(wire.playerId()).isEqualTo(playerId);
-        assertThat(wire.invalidatedEventId()).isEqualTo(invalidatedEventId);
-        assertThat(wire.invalidatedOutcomeId()).isEqualTo(invalidatedOutcomeId);
-        assertThat(wire.chainLength()).isEqualTo(1);
-        assertThat(wire.cause().name()).isEqualTo("RESOLVED_DIFFERENTLY");
-    }
-
-    @Test
     void toWire_threadRejected_mapsEveryField() {
         var gameId = UUID.randomUUID();
         var chainId = UUID.randomUUID();
@@ -323,66 +179,6 @@ class TimelineEventWireMapperTest {
         assertThat(wire.targetEventId()).isEqualTo(targetEventId);
         assertThat(wire.targetOutcomeId()).isEqualTo(targetOutcomeId);
         assertThat(wire.reason()).isEqualTo("CHAIN_TOO_SHORT");
-    }
-
-    @Test
-    void toWire_chainProtectionArmed_mapsEveryField() {
-        var gameId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var event = new ChainProtectionArmedEvent(gameId, 2, chainId, playerId);
-
-        var wire = mapper.toWire(event);
-
-        assertThat(wire.gameId()).isEqualTo(gameId);
-        assertThat(wire.eraNumber()).isEqualTo(2);
-        assertThat(wire.chainId()).isEqualTo(chainId);
-        assertThat(wire.playerId()).isEqualTo(playerId);
-    }
-
-    @Test
-    void toWire_chainProtectionConsumed_mapsEveryField() {
-        var gameId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var protectedEventId = UUID.randomUUID();
-        var protectedOutcomeId = UUID.randomUUID();
-        var event =
-                new ChainProtectionConsumedEvent(gameId, 2, chainId, playerId, protectedEventId, protectedOutcomeId);
-
-        var wire = mapper.toWire(event);
-
-        assertThat(wire.gameId()).isEqualTo(gameId);
-        assertThat(wire.eraNumber()).isEqualTo(2);
-        assertThat(wire.chainId()).isEqualTo(chainId);
-        assertThat(wire.playerId()).isEqualTo(playerId);
-        assertThat(wire.protectedEventId()).isEqualTo(protectedEventId);
-        assertThat(wire.protectedOutcomeId()).isEqualTo(protectedOutcomeId);
-    }
-
-    @Test
-    void toWire_chainReAnchored_mapsEveryField() {
-        var gameId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var discardedEventId = UUID.randomUUID();
-        var discardedOutcomeId = UUID.randomUUID();
-        var linkedEventId = UUID.randomUUID();
-        var linkedOutcomeId = UUID.randomUUID();
-        var event = new ChainReAnchoredEvent(
-                gameId, 2, chainId, playerId, discardedEventId, discardedOutcomeId, linkedEventId, linkedOutcomeId, 2);
-
-        var wire = mapper.toWire(event, null);
-
-        assertThat(wire.gameId()).isEqualTo(gameId);
-        assertThat(wire.eraNumber()).isEqualTo(2);
-        assertThat(wire.chainId()).isEqualTo(chainId);
-        assertThat(wire.playerId()).isEqualTo(playerId);
-        assertThat(wire.discardedEventId()).isEqualTo(discardedEventId);
-        assertThat(wire.discardedOutcomeId()).isEqualTo(discardedOutcomeId);
-        assertThat(wire.linkedEventId()).isEqualTo(linkedEventId);
-        assertThat(wire.linkedOutcomeId()).isEqualTo(linkedOutcomeId);
-        assertThat(wire.chainLength()).isEqualTo(2);
     }
 
     @Test

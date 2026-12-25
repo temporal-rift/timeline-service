@@ -20,7 +20,6 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Re
 import io.github.temporalrift.timeline.application.port.in.PassParadoxResolutionUseCase;
 import io.github.temporalrift.timeline.application.port.in.PlayParadoxResolutionCardUseCase;
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
-import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
@@ -45,8 +44,6 @@ class RoundResolutionGameEventHandler {
             new GameEventIngestion.Spec("EraEnded", "futureevent.era-ended", 1);
     private static final GameEventIngestion.Spec GAME_ENDED_SPEC =
             new GameEventIngestion.Spec("GameEnded", "futureevent.game-ended", 1);
-    private static final GameEventIngestion.Spec WEAVER_SAGA_GAME_ENDED_SPEC =
-            new GameEventIngestion.Spec("GameEnded", "weaverchain.game-ended", 1);
 
     // Of ParadoxResolutionCardPlayed's eligible types (PUSH, SUPPRESS, STABILIZE, DETONATE), only these two
     // consult grade — STABILIZE/DETONATE must not be dropped over an unrecognized/missing wire grade.
@@ -56,7 +53,6 @@ class RoundResolutionGameEventHandler {
 
     private final PlayParadoxResolutionCardUseCase playParadoxResolutionCard;
     private final PassParadoxResolutionUseCase passParadoxResolution;
-    private final WeaverChainSagaUseCase weaverChainSaga;
     private final ScanEntitlementPort scanEntitlements;
     private final CascadeCarryForwardPort cascadeCarryForward;
     private final ObjectMapper objectMapper;
@@ -66,7 +62,6 @@ class RoundResolutionGameEventHandler {
             ReplayRoundActionsUseCase replayRoundActions,
             PlayParadoxResolutionCardUseCase playParadoxResolutionCard,
             PassParadoxResolutionUseCase passParadoxResolution,
-            WeaverChainSagaUseCase weaverChainSaga,
             ScanEntitlementPort scanEntitlements,
             CascadeCarryForwardPort cascadeCarryForward,
             ObjectMapper objectMapper,
@@ -75,7 +70,6 @@ class RoundResolutionGameEventHandler {
 
         this.playParadoxResolutionCard = playParadoxResolutionCard;
         this.passParadoxResolution = passParadoxResolution;
-        this.weaverChainSaga = weaverChainSaga;
         this.scanEntitlements = scanEntitlements;
         this.cascadeCarryForward = cascadeCarryForward;
         this.objectMapper = objectMapper;
@@ -135,13 +129,9 @@ class RoundResolutionGameEventHandler {
             var payload = GameEventPayloads.read(objectMapper, message.getPayload(), GameEndedPayload.class);
             // A final game can end without a following EraEnded, so this removes whatever the last era left
             // behind too. Idempotent: harmless on redelivery.
-            replayRoundActions.retireThrough(payload.gameId(), Integer.MAX_VALUE);
+            replayRoundActions.endGame(payload.gameId());
             scanEntitlements.deleteByGame(payload.gameId());
             cascadeCarryForward.deleteByGame(payload.gameId());
-        });
-        ingestion.accept(message, WEAVER_SAGA_GAME_ENDED_SPEC).ifPresent(envelope -> {
-            var payload = GameEventPayloads.read(objectMapper, message.getPayload(), GameEndedPayload.class);
-            weaverChainSaga.endGame(payload.gameId());
         });
     }
 

@@ -9,7 +9,6 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import io.github.temporalrift.timeline.contract.AggregateSnapshotPortContract;
 import io.github.temporalrift.timeline.contract.CascadeCarryForwardPortContract;
 import io.github.temporalrift.timeline.contract.EraPlayersPortContract;
 import io.github.temporalrift.timeline.contract.EventStorePortContract;
@@ -21,9 +20,7 @@ import io.github.temporalrift.timeline.contract.ParadoxResolutionPhaseRepository
 import io.github.temporalrift.timeline.contract.ProcessedEventPortContract;
 import io.github.temporalrift.timeline.contract.ScanEntitlementPortContract;
 import io.github.temporalrift.timeline.contract.SimulationRepositoriesContract;
-import io.github.temporalrift.timeline.contract.WeaverChainSagaRepositoryContract;
 import io.github.temporalrift.timeline.contract.WeaverPublicationContract;
-import io.github.temporalrift.timeline.domain.port.out.AggregateSnapshotPort;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.ClockOperationRepository;
 import io.github.temporalrift.timeline.domain.port.out.EntropyDecisionRepository;
@@ -37,7 +34,6 @@ import io.github.temporalrift.timeline.domain.port.out.GameplayDiscard;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionPhaseRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
 import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 
 /**
@@ -45,8 +41,7 @@ import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
  * context and so an empty lane.
  */
 class InMemoryPortContractTest
-        implements AggregateSnapshotPortContract,
-                CascadeCarryForwardPortContract,
+        implements CascadeCarryForwardPortContract,
                 EraPlayersPortContract,
                 EventStorePortContract,
                 ExecutionProbeContract,
@@ -57,7 +52,6 @@ class InMemoryPortContractTest
                 ProcessedEventPortContract,
                 ScanEntitlementPortContract,
                 SimulationRepositoriesContract,
-                WeaverChainSagaRepositoryContract,
                 WeaverPublicationContract {
 
     // Deliberately not a @Configuration: the application's component scan would otherwise pick it up in every context.
@@ -82,7 +76,6 @@ class InMemoryPortContractTest
         context.getEnvironment().setActiveProfiles("in-memory");
         context.register(
                 Wiring.class,
-                InMemoryAggregateSnapshotAdapter.class,
                 InMemoryCascadeCarryForwardAdapter.class,
                 InMemoryClockOperationRepository.class,
                 InMemoryEntropyDecisionRepository.class,
@@ -97,8 +90,7 @@ class InMemoryPortContractTest
                 InMemoryParadoxResolutionPhaseAdapter.class,
                 InMemoryProcessedEventAdapter.class,
                 InMemoryScanEntitlementAdapter.class,
-                InMemoryWeaverPublicationStore.class,
-                InMemoryWeaverChainSagaAdapter.class);
+                InMemoryWeaverPublicationStore.class);
         context.refresh();
     }
 
@@ -110,11 +102,6 @@ class InMemoryPortContractTest
     @Override
     public TransactionOperations transactions() {
         return new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
-    }
-
-    @Override
-    public AggregateSnapshotPort snapshots() {
-        return context.getBean(AggregateSnapshotPort.class);
     }
 
     @Override
@@ -210,10 +197,5 @@ class InMemoryPortContractTest
     @Override
     public WeaverPublicationStore publications() {
         return context.getBean(WeaverPublicationStore.class);
-    }
-
-    @Override
-    public WeaverChainSagaRepository chainSagas() {
-        return context.getBean(WeaverChainSagaRepository.class);
     }
 }

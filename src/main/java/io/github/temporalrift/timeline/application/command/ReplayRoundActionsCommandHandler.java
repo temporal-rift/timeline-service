@@ -49,6 +49,7 @@ import io.github.temporalrift.timeline.domain.futureevent.ProbabilityShift;
 import io.github.temporalrift.timeline.domain.futureevent.RevisionReplay;
 import io.github.temporalrift.timeline.domain.futureevent.SimultaneousShift;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
+import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 import io.github.temporalrift.timeline.domain.port.out.FactionBetWindowRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
@@ -132,6 +133,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     private final RoundHandoffPort handoffs;
     private final FutureEventRepository futureEvents;
     private final FutureEventEraIndexPort eraIndex;
+    private final EraPlayersPort eraPlayers;
     private final ScanEntitlementPort scanEntitlements;
     private final CascadeCarryForwardPort cascadeCarryForward;
     private final ProbabilityRulesPort rules;
@@ -145,6 +147,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             ResolveEraUseCase resolveEra,
             FutureEventRepository futureEvents,
             FutureEventEraIndexPort eraIndex,
+            EraPlayersPort eraPlayers,
             ScanEntitlementPort scanEntitlements,
             CascadeCarryForwardPort cascadeCarryForward,
             ProbabilityRulesPort rules,
@@ -156,6 +159,7 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
         this.resolveEra = resolveEra;
         this.futureEvents = futureEvents;
         this.eraIndex = eraIndex;
+        this.eraPlayers = eraPlayers;
         this.scanEntitlements = scanEntitlements;
         this.cascadeCarryForward = cascadeCarryForward;
         this.rules = rules;
@@ -169,6 +173,22 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
     @Transactional
     public void retireThrough(UUID gameId, int eraNumber) {
         handoffs.retireThrough(gameId, eraNumber);
+    }
+
+    @Override
+    @Transactional
+    public void endGame(UUID gameId) {
+        handoffs.retireThrough(gameId, Integer.MAX_VALUE);
+        eraPlayers
+                .findLatestEraNumber(gameId)
+                .ifPresent(era -> eraIndex.connections(gameId, era)
+                        .filter(state -> state.pending() != null)
+                        .ifPresent(state -> new ConnectionSettlement(eraIndex, publisher, clock)
+                                .save(
+                                        gameId,
+                                        era,
+                                        state,
+                                        state.settleWithoutDraw().state())));
     }
 
     @Override

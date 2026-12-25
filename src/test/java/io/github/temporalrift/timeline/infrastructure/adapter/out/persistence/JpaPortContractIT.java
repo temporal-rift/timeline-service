@@ -26,7 +26,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 import io.github.temporalrift.timeline.TestcontainersConfiguration;
 import io.github.temporalrift.timeline.TimelineServiceApplication;
-import io.github.temporalrift.timeline.contract.AggregateSnapshotPortContract;
 import io.github.temporalrift.timeline.contract.CascadeCarryForwardPortContract;
 import io.github.temporalrift.timeline.contract.EraPlayersPortContract;
 import io.github.temporalrift.timeline.contract.EventStorePortContract;
@@ -38,9 +37,7 @@ import io.github.temporalrift.timeline.contract.ParadoxResolutionPhaseRepository
 import io.github.temporalrift.timeline.contract.ProcessedEventPortContract;
 import io.github.temporalrift.timeline.contract.ScanEntitlementPortContract;
 import io.github.temporalrift.timeline.contract.SimulationRepositoriesContract;
-import io.github.temporalrift.timeline.contract.WeaverChainSagaRepositoryContract;
 import io.github.temporalrift.timeline.contract.WeaverPublicationContract;
-import io.github.temporalrift.timeline.domain.port.out.AggregateSnapshotPort;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.ClockOperationRepository;
 import io.github.temporalrift.timeline.domain.port.out.EntropyDecisionRepository;
@@ -54,7 +51,6 @@ import io.github.temporalrift.timeline.domain.port.out.GameplayDiscard;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionPhaseRepository;
 import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
 import io.github.temporalrift.timeline.domain.port.out.ScanEntitlementPort;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
 import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 
 /** The port contracts against the PostgreSQL-backed adapters: the reference the in-memory adapters must match. */
@@ -64,7 +60,6 @@ import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 @Import({
     TestcontainersConfiguration.class,
     JpaPortContractIT.Beans.class,
-    JpaAggregateSnapshotAdapter.class,
     JpaCascadeCarryForwardAdapter.class,
     JpaEraPlayersAdapter.class,
     JpaEventStoreAdapter.class,
@@ -74,7 +69,6 @@ import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
     JpaProcessedEventAdapter.class,
     JpaScanEntitlementAdapter.class,
     JpaWeaverPublicationStore.class,
-    JpaWeaverChainSagaAdapter.class,
     ClockOperationRepositoryAdapter.class,
     EntropyDecisionRepositoryAdapter.class,
     ExecutionProbeAdapter.class,
@@ -84,8 +78,7 @@ import io.github.temporalrift.timeline.domain.port.out.WeaverPublicationStore;
 // The contracts commit, roll back and lock across threads, so no test-managed transaction may wrap them.
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class JpaPortContractIT
-        implements AggregateSnapshotPortContract,
-                CascadeCarryForwardPortContract,
+        implements CascadeCarryForwardPortContract,
                 EraPlayersPortContract,
                 EventStorePortContract,
                 ExecutionProbeContract,
@@ -96,7 +89,6 @@ class JpaPortContractIT
                 ProcessedEventPortContract,
                 ScanEntitlementPortContract,
                 SimulationRepositoriesContract,
-                WeaverChainSagaRepositoryContract,
                 WeaverPublicationContract {
 
     static class Beans {
@@ -105,9 +97,6 @@ class JpaPortContractIT
             return JsonMapper.builder().findAndAddModules().build();
         }
     }
-
-    @Autowired
-    AggregateSnapshotPort snapshots;
 
     @Autowired
     CascadeCarryForwardPort carryForwards;
@@ -147,9 +136,6 @@ class JpaPortContractIT
 
     @Autowired
     EntropyDecisionRepository entropyDecisions;
-
-    @Autowired
-    WeaverChainSagaRepository chainSagas;
 
     @Autowired
     PlatformTransactionManager transactionManager;
@@ -217,11 +203,6 @@ class JpaPortContractIT
     @Override
     public TransactionOperations transactions() {
         return new TransactionTemplate(transactionManager);
-    }
-
-    @Override
-    public AggregateSnapshotPort snapshots() {
-        return snapshots;
     }
 
     @Override
@@ -320,10 +301,5 @@ class JpaPortContractIT
     @Override
     public WeaverPublicationStore publications() {
         return publicationStore;
-    }
-
-    @Override
-    public WeaverChainSagaRepository chainSagas() {
-        return chainSagas;
     }
 }

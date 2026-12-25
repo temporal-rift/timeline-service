@@ -9,30 +9,24 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
-import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import io.github.temporalrift.timeline.application.port.in.GetChainUseCase;
-import io.github.temporalrift.timeline.domain.event.ChainLinkAdded;
-import io.github.temporalrift.timeline.domain.event.ChainLinkThreaded;
-import io.github.temporalrift.timeline.domain.event.WeaverChainStarted;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Link;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.membership.GameMembership;
 import io.github.temporalrift.timeline.domain.membership.MemberFaction;
 import io.github.temporalrift.timeline.domain.membership.NotGameParticipantException;
 import io.github.temporalrift.timeline.domain.membership.NotWeaverException;
 import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
+import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.GameMembershipPort;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
-import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaState;
-import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaStatus;
 import io.github.temporalrift.timeline.domain.weaverchain.ChainNotFoundException;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverChainNotFoundException;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections.Lineage;
 
 @ExtendWith(MockitoExtension.class)
 class GetChainQueryHandlerTest {
@@ -41,149 +35,73 @@ class GetChainQueryHandlerTest {
     GameMembershipPort memberships;
 
     @Mock
-    WeaverChainSagaRepository sagas;
-
-    @Mock
-    WeaverChainRepository chains;
-
-    @Mock
     EraPlayersPort eraPlayers;
 
     @InjectMocks
     GetChainQueryHandler handler;
 
+    @Mock
+    FutureEventEraIndexPort index;
+
     @Test
-    @DisplayName("weaver with a chain — returns chain state with links")
-    void get_weaverWithChain_returnsChainState() {
-        var gameId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var eventId = UUID.randomUUID();
-        var outcomeId = UUID.randomUUID();
-        givenMembership(gameId, playerId, MemberFaction.WEAVERS);
-        given(sagas.findAllByGameAndPlayer(gameId, playerId)).willReturn(List.of(openSaga(chainId, gameId, playerId)));
-        given(chains.findById(chainId))
-                .willReturn(WeaverChain.replay(
-                        chainId,
-                        List.of(
-                                new WeaverChainStarted(chainId, playerId, gameId),
-                                new ChainLinkThreaded(chainId, eventId, outcomeId, 1),
-                                new ChainLinkAdded(chainId, eventId, outcomeId, 1))));
+    void readsOnlyCurrentLinksAndPendingTargetFromTheOpening() {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        givenMembership(game, player, MemberFaction.WEAVERS);
+        var previous = new Link(UUID.randomUUID(), UUID.randomUUID(), 1);
+        var current = new Link(UUID.randomUUID(), UUID.randomUUID(), 2);
+        var lineage = new Lineage(player, List.of(previous, current), List.of(current), List.of());
+        var target = new Target(UUID.randomUUID(), UUID.randomUUID());
+        var state = WeaverConnections.atOpening(lineage, java.util.Map.of(), List.of())
+                .thread(player, target, WeaverConnections.ThreadStatus.LIVE);
+        given(eraPlayers.findLatestEraNumber(game)).willReturn(Optional.of(3));
+        given(index.readConnections(game, 3)).willReturn(Optional.of(state));
 
-        GetChainUseCase.Result result = handler.get(gameId, playerId);
+        var result = handler.get(game, player);
 
-        assertThat(result.chainId()).isEqualTo(chainId);
-        assertThat(result.chainLength()).isEqualTo(1);
-        assertThat(result.links()).hasSize(1);
-        assertThat(result.links().getFirst().eventId()).isEqualTo(eventId);
-        assertThat(result.links().getFirst().outcomeId()).isEqualTo(outcomeId);
-        assertThat(result.links().getFirst().eraNumber()).isEqualTo(1);
-        assertThat(result.pendingLink()).isNull();
+        assertThat(result.chainLength()).isOne();
+        assertThat(result.links()).extracting(link -> link.eventId()).containsExactly(current.eventId());
+        assertThat(result.pendingLink().eventId()).isEqualTo(target.eventId());
+        assertThat(result.protectionArmed()).isFalse();
+        assertThat(handler.get(game, player).chainId()).isEqualTo(result.chainId());
     }
 
     @Test
-    @DisplayName("weaver with an open pending link — reported distinctly from confirmed links")
-    void get_weaverWithPendingLink_returnsPendingLinkSeparately() {
-        var gameId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        var eventId = UUID.randomUUID();
-        var outcomeId = UUID.randomUUID();
-        givenMembership(gameId, playerId, MemberFaction.WEAVERS);
-        given(sagas.findAllByGameAndPlayer(gameId, playerId)).willReturn(List.of(openSaga(chainId, gameId, playerId)));
-        given(chains.findById(chainId))
-                .willReturn(WeaverChain.replay(
-                        chainId,
-                        List.of(
-                                new WeaverChainStarted(chainId, playerId, gameId),
-                                new ChainLinkThreaded(chainId, eventId, outcomeId, 1))));
+    void identitySurvivesGrowthAndChangesWhenTheChainRestarts() {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        givenMembership(game, player, MemberFaction.WEAVERS);
+        given(eraPlayers.findLatestEraNumber(game)).willReturn(Optional.of(3));
+        var first = new Link(UUID.randomUUID(), UUID.randomUUID(), 1);
+        var second = new Link(UUID.randomUUID(), UUID.randomUUID(), 2);
+        var restart = new Link(UUID.randomUUID(), UUID.randomUUID(), 3);
+        var target = new Target(UUID.randomUUID(), UUID.randomUUID());
+        var initial = connections(player, List.of(first), List.of(first));
+        var grown = connections(player, List.of(first, second), List.of(first, second))
+                .thread(player, target, WeaverConnections.ThreadStatus.LIVE)
+                .arm(player);
+        var restarted = connections(player, List.of(first, second, restart), List.of(restart));
+        given(index.readConnections(game, 3))
+                .willReturn(Optional.of(initial))
+                .willReturn(Optional.of(grown))
+                .willReturn(Optional.of(restarted));
+        var id = handler.get(game, player).chainId();
+        var armed = handler.get(game, player);
+        assertThat(armed.chainId()).isEqualTo(id);
+        assertThat(armed.protectionArmed()).isTrue();
+        assertThat(armed.pendingLink()).isEqualTo(target);
+        var result = handler.get(game, player);
+        assertThat(result.chainId()).isNotEqualTo(id);
+        assertThat(result.links()).containsExactly(restart);
+        assertThat(result.protectionArmed()).isFalse();
+    }
 
-        GetChainUseCase.Result result = handler.get(gameId, playerId);
-
-        assertThat(result.chainLength()).isZero();
-        assertThat(result.links()).isEmpty();
-        assertThat(result.pendingLink().eventId()).isEqualTo(eventId);
-        assertThat(result.pendingLink().outcomeId()).isEqualTo(outcomeId);
+    private static WeaverConnections connections(UUID player, List<Link> history, List<Link> active) {
+        return WeaverConnections.atOpening(
+                new Lineage(player, history, active, List.of()), java.util.Map.of(), List.of());
     }
 
     @Test
-    @DisplayName("protection armed for the current era — reported as armed")
-    void get_protectionArmedForCurrentEra_reportsArmed() {
-        var gameId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        givenMembership(gameId, playerId, MemberFaction.WEAVERS);
-        given(sagas.findAllByGameAndPlayer(gameId, playerId))
-                .willReturn(List.of(new WeaverChainSagaState(
-                        chainId, gameId, playerId, WeaverChainSagaStatus.OPEN, true, 2, null, null)));
-        given(chains.findById(chainId))
-                .willReturn(WeaverChain.replay(chainId, List.of(new WeaverChainStarted(chainId, playerId, gameId))));
-        given(eraPlayers.findLatestEraNumber(gameId)).willReturn(Optional.of(2));
-
-        assertThat(handler.get(gameId, playerId).protectionArmed()).isTrue();
-    }
-
-    @Test
-    @DisplayName("protection armed for a since-passed era — reported as not armed")
-    void get_protectionArmedForAPastEra_reportsNotArmed() {
-        var gameId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        givenMembership(gameId, playerId, MemberFaction.WEAVERS);
-        given(sagas.findAllByGameAndPlayer(gameId, playerId))
-                .willReturn(List.of(new WeaverChainSagaState(
-                        chainId, gameId, playerId, WeaverChainSagaStatus.OPEN, true, 1, null, null)));
-        given(chains.findById(chainId))
-                .willReturn(WeaverChain.replay(chainId, List.of(new WeaverChainStarted(chainId, playerId, gameId))));
-        given(eraPlayers.findLatestEraNumber(gameId)).willReturn(Optional.of(2));
-
-        assertThat(handler.get(gameId, playerId).protectionArmed()).isFalse();
-    }
-
-    @Test
-    @DisplayName("no era started yet for this game — reported as not armed")
-    void get_noEraStartedYet_reportsNotArmed() {
-        var gameId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        givenMembership(gameId, playerId, MemberFaction.WEAVERS);
-        given(sagas.findAllByGameAndPlayer(gameId, playerId))
-                .willReturn(List.of(new WeaverChainSagaState(
-                        chainId, gameId, playerId, WeaverChainSagaStatus.OPEN, true, 1, null, null)));
-        given(chains.findById(chainId))
-                .willReturn(WeaverChain.replay(chainId, List.of(new WeaverChainStarted(chainId, playerId, gameId))));
-        given(eraPlayers.findLatestEraNumber(gameId)).willReturn(Optional.empty());
-
-        assertThat(handler.get(gameId, playerId).protectionArmed()).isFalse();
-    }
-
-    @Test
-    @DisplayName("open chain wins over an older terminal one")
-    void get_openAndTerminalChains_returnsOpenChain() {
-        var gameId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var openChainId = UUID.randomUUID();
-        var brokenChainId = UUID.randomUUID();
-        givenMembership(gameId, playerId, MemberFaction.WEAVERS);
-        given(sagas.findAllByGameAndPlayer(gameId, playerId))
-                .willReturn(List.of(
-                        new WeaverChainSagaState(
-                                brokenChainId, gameId, playerId, WeaverChainSagaStatus.BROKEN, false, null, null, null),
-                        openSaga(openChainId, gameId, playerId)));
-        given(chains.findById(brokenChainId))
-                .willReturn(WeaverChain.replay(
-                        brokenChainId, List.of(new WeaverChainStarted(brokenChainId, playerId, gameId))));
-        given(chains.findById(openChainId))
-                .willReturn(WeaverChain.replay(
-                        openChainId, List.of(new WeaverChainStarted(openChainId, playerId, gameId))));
-
-        GetChainUseCase.Result result = handler.get(gameId, playerId);
-
-        assertThat(result.chainId()).isEqualTo(openChainId);
-    }
-
-    @Test
-    @DisplayName("non-Weaver participant — refused without touching sagas or chains")
     void get_nonWeaverParticipant_refused() {
         var gameId = UUID.randomUUID();
         var playerId = UUID.randomUUID();
@@ -191,11 +109,10 @@ class GetChainQueryHandlerTest {
 
         assertThatThrownBy(() -> handler.get(gameId, playerId)).isInstanceOf(NotWeaverException.class);
 
-        verifyNoInteractions(sagas, chains);
+        verifyNoInteractions(eraPlayers, index);
     }
 
     @Test
-    @DisplayName("non-participant — not found without touching sagas or chains")
     void get_nonParticipant_notFound() {
         var gameId = UUID.randomUUID();
         var playerId = UUID.randomUUID();
@@ -203,41 +120,39 @@ class GetChainQueryHandlerTest {
 
         assertThatThrownBy(() -> handler.get(gameId, playerId)).isInstanceOf(NotGameParticipantException.class);
 
-        verifyNoInteractions(sagas, chains);
+        verifyNoInteractions(eraPlayers, index);
     }
 
     @Test
-    @DisplayName("weaver without a saga — chain not found")
-    void get_weaverWithoutSaga_chainNotFound() {
-        var gameId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        givenMembership(gameId, playerId, MemberFaction.WEAVERS);
-        given(sagas.findAllByGameAndPlayer(gameId, playerId)).willReturn(List.of());
-
-        assertThatThrownBy(() -> handler.get(gameId, playerId)).isInstanceOf(ChainNotFoundException.class);
-
-        verifyNoInteractions(chains);
+    void noEraMeansNoChain() {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        givenMembership(game, player, MemberFaction.WEAVERS);
+        assertThatThrownBy(() -> handler.get(game, player)).isInstanceOf(ChainNotFoundException.class);
+        verifyNoInteractions(index);
     }
 
     @Test
-    @DisplayName("saga without a stream — chain not found")
-    void get_sagaWithoutStream_chainNotFound() {
-        var gameId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var chainId = UUID.randomUUID();
-        givenMembership(gameId, playerId, MemberFaction.WEAVERS);
-        given(sagas.findAllByGameAndPlayer(gameId, playerId)).willReturn(List.of(openSaga(chainId, gameId, playerId)));
-        given(chains.findById(chainId)).willThrow(new WeaverChainNotFoundException(chainId));
-
-        assertThatThrownBy(() -> handler.get(gameId, playerId)).isInstanceOf(ChainNotFoundException.class);
+    void pendingFirstLinkIsVisibleOnlyToItsOwner() {
+        var game = UUID.randomUUID();
+        var player = UUID.randomUUID();
+        var other = UUID.randomUUID();
+        givenMembership(game, player, MemberFaction.WEAVERS);
+        givenMembership(game, other, MemberFaction.WEAVERS);
+        var target = new Target(UUID.randomUUID(), UUID.randomUUID());
+        var state = connections(player, List.of(), List.of());
+        given(eraPlayers.findLatestEraNumber(game)).willReturn(Optional.of(1));
+        given(index.readConnections(game, 1))
+                .willReturn(Optional.of(state.thread(player, target, WeaverConnections.ThreadStatus.LIVE)))
+                .willReturn(Optional.of(state.thread(player, target, WeaverConnections.ThreadStatus.LIVE)))
+                .willReturn(Optional.of(state));
+        assertThatThrownBy(() -> handler.get(game, other)).isInstanceOf(ChainNotFoundException.class);
+        assertThat(handler.get(game, player).pendingLink()).isEqualTo(target);
+        assertThatThrownBy(() -> handler.get(game, player)).isInstanceOf(ChainNotFoundException.class);
     }
 
     private void givenMembership(UUID gameId, UUID playerId, MemberFaction faction) {
         given(memberships.find(gameId, playerId))
                 .willReturn(Optional.of(new GameMembership(gameId, playerId, faction)));
-    }
-
-    private static WeaverChainSagaState openSaga(UUID chainId, UUID gameId, UUID playerId) {
-        return new WeaverChainSagaState(chainId, gameId, playerId, WeaverChainSagaStatus.OPEN, false, null, null, null);
     }
 }
