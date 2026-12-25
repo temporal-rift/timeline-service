@@ -60,7 +60,7 @@ class GetChainQueryHandlerTest {
         var result = handler.get(game, player);
 
         assertThat(result.chainLength()).isOne();
-        assertThat(result.links()).extracting(link -> link.eventId()).containsExactly(current.eventId());
+        assertThat(result.links()).extracting(Link::eventId).containsExactly(current.eventId());
         assertThat(result.pendingLink().eventId()).isEqualTo(target.eventId());
         assertThat(result.protectionArmed()).isFalse();
         assertThat(handler.get(game, player).chainId()).isEqualTo(result.chainId());
