@@ -11,15 +11,6 @@ import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.A
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.AdjustedBandsPublishedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.AnnihilationResolvedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.CascadeCarriedForwardPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ChainBrokenPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ChainCompletedChainLink;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ChainCompletedPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ChainLinkAddedPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ChainLinkInvalidatedPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ChainLinkThreadedPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ChainProtectionArmedPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ChainProtectionConsumedPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ChainReAnchoredPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.CorruptInversionConfirmedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.EraOpeningPublishedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.EraResolutionCompletedPayload;
@@ -40,7 +31,6 @@ import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.P
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ProbabilityStateCalculatedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ProbabilityStateRevealedOutcomeState;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ProbabilityStateRevealedPayload;
-import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.PublicChainState;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.ResolutionFailedPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.RoundResolutionSettledPayload;
 import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.SpecialRejectedPayload;
@@ -49,14 +39,6 @@ import io.github.temporalrift.asyncapi.timelineevents.GeneratedChannelContract.W
 import io.github.temporalrift.timeline.domain.event.AdjustedBandsPublished;
 import io.github.temporalrift.timeline.domain.event.AnnihilationResolved;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
-import io.github.temporalrift.timeline.domain.event.ChainBrokenEvent;
-import io.github.temporalrift.timeline.domain.event.ChainCompletedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainLinkAddedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainLinkInvalidatedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainLinkThreadedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainProtectionArmedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainProtectionConsumedEvent;
-import io.github.temporalrift.timeline.domain.event.ChainReAnchoredEvent;
 import io.github.temporalrift.timeline.domain.event.CorruptInversionConfirmed;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
@@ -142,33 +124,9 @@ interface TimelineEventWireMapper {
 
     ForesightReservationChangedPayload toWire(ForesightReservationChanged event);
 
-    @Mapping(target = "chainId", source = "event.chainId")
-    ChainLinkThreadedPayload toWire(ChainLinkThreadedEvent event, PublicChainState chainState);
-
-    @Mapping(target = "chainId", source = "event.chainId")
-    ChainLinkAddedPayload toWire(ChainLinkAddedEvent event, PublicChainState chainState);
-
-    @Mapping(target = "chainId", source = "event.chainId")
-    ChainCompletedPayload toWire(ChainCompletedEvent event, PublicChainState chainState);
-
-    ChainCompletedChainLink toWire(ChainCompletedEvent.ChainLinkEntry entry);
-
-    @Mapping(target = "chainId", source = "event.chainId")
-    ChainBrokenPayload toWire(ChainBrokenEvent event, PublicChainState chainState);
-
-    @Mapping(target = "chainId", source = "event.chainId")
-    ChainLinkInvalidatedPayload toWire(ChainLinkInvalidatedEvent event, PublicChainState chainState);
-
     ThreadRejectedPayload toWire(ThreadRejectedEvent event);
 
     SpecialRejectedPayload toWire(SpecialRejectedEvent event);
-
-    ChainProtectionArmedPayload toWire(ChainProtectionArmedEvent event);
-
-    ChainProtectionConsumedPayload toWire(ChainProtectionConsumedEvent event);
-
-    @Mapping(target = "chainId", source = "event.chainId")
-    ChainReAnchoredPayload toWire(ChainReAnchoredEvent event, PublicChainState chainState);
 
     CascadeCarriedForwardPayload toWire(CascadeCarriedForwardEvent event);
 

@@ -173,6 +173,21 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
 
     @Override
     @Transactional
+    public void endGame(UUID gameId) {
+        handoffs.retireThrough(gameId, Integer.MAX_VALUE);
+        eraIndex.latestConnectionEra(gameId)
+                .ifPresent(era -> eraIndex.connections(gameId, era)
+                        .filter(state -> state.pending() != null)
+                        .ifPresent(state -> new ConnectionSettlement(eraIndex, publisher, clock)
+                                .save(
+                                        gameId,
+                                        era,
+                                        state,
+                                        state.settleWithoutDraw().state())));
+    }
+
+    @Override
+    @Transactional
     public void receive(Coordinate coordinate, FrozenRound input) {
         advance(coordinate, state -> state.receive(input));
     }

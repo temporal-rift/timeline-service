@@ -172,6 +172,31 @@ class ReplayRoundActionsCommandHandlerTest {
     }
 
     @Test
+    void endGameDropsOnlyThePendingTargetAndGuard() {
+        var player = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var outcome = UUID.randomUUID();
+        pending(player, event, outcome, true);
+        given(eraIndex.latestConnectionEra(GAME_ID)).willReturn(Optional.of(ERA_NUMBER));
+
+        handler.endGame(GAME_ID);
+
+        then(handoffs).should().retireThrough(GAME_ID, Integer.MAX_VALUE);
+        var saved = ArgumentCaptor.forClass(WeaverConnections.class);
+        then(eraIndex).should().saveConnections(eq(GAME_ID), eq(ERA_NUMBER), saved.capture());
+        assertThat(saved.getValue().pending()).isNull();
+        assertThat(saved.getValue().guarded()).isFalse();
+        assertThat(saved.getValue().lineage().active()).hasSize(2);
+        then(publisher)
+                .should()
+                .publish(argThat(message -> message.payload()
+                                instanceof
+                                io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished fact
+                        && fact.pendingLink() == null
+                        && fact.activeLinks().size() == 2));
+    }
+
+    @Test
     void objectiveRoundWaitsForPriorSettlementThenDrainsExactlyOnce() {
         var one = new Coordinate(GAME_ID, ERA_NUMBER, 1);
         var two = new Coordinate(GAME_ID, ERA_NUMBER, 2);

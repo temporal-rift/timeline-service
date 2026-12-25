@@ -55,8 +55,8 @@ class JpaEventStoreAdapterIT {
         return new StoredEvent(
                 UUID.randomUUID(),
                 aggregateId,
-                "WeaverChain",
-                "WeaverChainStarted",
+                "FutureEvent",
+                "FutureEventDrafted",
                 1,
                 "{}",
                 Instant.parse("2026-09-12T00:00:00Z"),

@@ -37,7 +37,6 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Re
 import io.github.temporalrift.timeline.application.port.in.PassParadoxResolutionUseCase;
 import io.github.temporalrift.timeline.application.port.in.PlayParadoxResolutionCardUseCase;
 import io.github.temporalrift.timeline.application.port.in.ReplayRoundActionsUseCase;
-import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.GameScope;
 import io.github.temporalrift.timeline.domain.port.out.ProcessedEventPort;
@@ -58,7 +57,6 @@ class RoundResolutionGameEventHandlerTest {
     private static final String ERA_ENDED_CONSUMER = "futureevent.era-ended";
     private static final String GAME_ENDED_EVENT_TYPE = "GameEnded";
     private static final String GAME_ENDED_CONSUMER = "futureevent.game-ended";
-    private static final String WEAVER_SAGA_GAME_ENDED_CONSUMER = "weaverchain.game-ended";
     private static final int ERA_NUMBER = 2;
     private static final int ROUND_NUMBER = 3;
 
@@ -76,9 +74,6 @@ class RoundResolutionGameEventHandlerTest {
 
     @Mock
     PassParadoxResolutionUseCase passParadoxResolution;
-
-    @Mock
-    WeaverChainSagaUseCase weaverChainSaga;
 
     @Mock
     ScanEntitlementPort scanEntitlements;
@@ -101,7 +96,6 @@ class RoundResolutionGameEventHandlerTest {
                 replayRoundActions,
                 playParadoxResolutionCard,
                 passParadoxResolution,
-                weaverChainSaga,
                 scanEntitlements,
                 cascadeCarryForward,
                 objectMapper,
@@ -373,6 +367,7 @@ class RoundResolutionGameEventHandlerTest {
         consumer.handle(KafkaTestMessages.withHeaders(
                 new GameEndedPayload(gameId, "COLLAPSE", List.of()), eventId, GAME_ENDED_EVENT_TYPE, 1));
 
+        then(replayRoundActions).should().endGame(gameId);
         then(scanEntitlements).should().deleteByGame(gameId);
         then(scanEntitlements).should(never()).deleteByGameAndEra(any(), anyInt());
         then(cascadeCarryForward).should().deleteByGame(gameId);
@@ -387,21 +382,8 @@ class RoundResolutionGameEventHandlerTest {
         consumer.handle(KafkaTestMessages.withHeaders(
                 new GameEndedPayload(UUID.randomUUID(), "COLLAPSE", List.of()), eventId, GAME_ENDED_EVENT_TYPE, 1));
 
+        then(replayRoundActions).should(never()).endGame(any());
         then(scanEntitlements).should(never()).deleteByGame(any());
         then(cascadeCarryForward).should(never()).deleteByGame(any());
-    }
-
-    @Test
-    @DisplayName("GameEnded — ends every open Weaver chain in that game")
-    void handle_gameEnded_endsOpenWeaverChains() {
-        var eventId = UUID.randomUUID();
-        var gameId = UUID.randomUUID();
-        given(processedEvents.claim(eventId, GAME_ENDED_CONSUMER)).willReturn(true);
-        given(processedEvents.claim(eventId, WEAVER_SAGA_GAME_ENDED_CONSUMER)).willReturn(true);
-
-        consumer.handle(KafkaTestMessages.withHeaders(
-                new GameEndedPayload(gameId, "COLLAPSE", List.of()), eventId, GAME_ENDED_EVENT_TYPE, 1));
-
-        then(weaverChainSaga).should().endGame(gameId);
     }
 }

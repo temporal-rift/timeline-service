@@ -13,15 +13,12 @@ import io.github.temporalrift.timeline.domain.execution.InvalidExecutionRulesExc
 import io.github.temporalrift.timeline.domain.port.out.ExecutionRules;
 import io.github.temporalrift.timeline.domain.port.out.ExecutionRulesValidator;
 import io.github.temporalrift.timeline.domain.port.out.FactionBetWindowRulesPort;
-import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityBandRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
-import io.github.temporalrift.timeline.domain.port.out.TapestryRulesPort;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainRulesPort;
 
 /**
- * In an isolated simulation deployment the probability, paradox-resolution and Weaver chain rules are those of the
+ * In an isolated simulation deployment the probability, paradox resolution and bet window rules are those of the
  * open execution context. The deployment's own records stay the fallback while no context is open.
  */
 @Configuration(proxyBeanMethods = false)
@@ -30,12 +27,10 @@ class TimelineExecutionRulesConfiguration {
 
     private static final String RULES_PREFIX = "game.rules";
     private static final String PROBABILITY_PREFIX = RULES_PREFIX + ".probability";
-    private static final String VICTORY_PREFIX = RULES_PREFIX + ".victory";
 
     private static final List<String> REQUIRED_RULE_KEYS = Stream.of(
                     ExecutionRulesBinding.requiredKeys(TimelineRulesProperties.class, PROBABILITY_PREFIX),
-                    ExecutionRulesBinding.requiredKeys(ParadoxResolutionRulesProperties.class, RULES_PREFIX),
-                    ExecutionRulesBinding.requiredKeys(WeaverChainRulesProperties.class, VICTORY_PREFIX))
+                    ExecutionRulesBinding.requiredKeys(ParadoxResolutionRulesProperties.class, RULES_PREFIX))
             .flatMap(List::stream)
             .toList();
 
@@ -75,39 +70,6 @@ class TimelineExecutionRulesConfiguration {
 
     @Bean
     @Primary
-    WeaverChainRulesPort executionWeaverChainRules(
-            ExecutionRules active, WeaverChainRulesProperties deployment, Validator validator) {
-        return ExecutionRulesBinding.servedFrom(
-                WeaverChainRulesPort.class, active, weaverChainBinding(validator), deployment);
-    }
-
-    @Bean
-    ExecutionRulesValidator executionWeaverChainRulesValidator(Validator validator) {
-        return weaverChainBinding(validator).validator();
-    }
-
-    @Bean
-    @Primary
-    TapestryRulesPort executionTapestryRules(
-            ExecutionRules active, TapestryRulesProperties deployment, Validator validator) {
-        return ExecutionRulesBinding.servedFrom(
-                TapestryRulesPort.class, active, tapestryBinding(validator), deployment);
-    }
-
-    @Bean
-    ExecutionRulesValidator executionTapestryRulesValidator(Validator validator) {
-        var binding = tapestryBinding(validator);
-        return properties -> {
-            if (properties.containsKey(TapestryRulesProperties.RETIRED_KEY)) {
-                throw new InvalidExecutionRulesException(
-                        TapestryRulesProperties.RETIRED_KEY, TapestryRulesProperties.MIGRATION);
-            }
-            binding.bind(properties);
-        };
-    }
-
-    @Bean
-    @Primary
     FactionBetWindowRulesPort executionFactionBetWindowRules(
             ExecutionRules active, FactionBetWindowRulesProperties deployment, Validator validator) {
         return ExecutionRulesBinding.servedFrom(
@@ -117,19 +79,6 @@ class TimelineExecutionRulesConfiguration {
     @Bean
     ExecutionRulesValidator executionFactionBetWindowRulesValidator(Validator validator) {
         return factionBetWindowBinding(validator).validator();
-    }
-
-    @Bean
-    @Primary
-    ParadoxDetectionRulesPort executionParadoxDetectionRules(
-            ExecutionRules active, ParadoxRulesProperties deployment, Validator validator) {
-        return ExecutionRulesBinding.servedFrom(
-                ParadoxDetectionRulesPort.class, active, paradoxSwitchesBinding(validator), deployment);
-    }
-
-    @Bean
-    ExecutionRulesValidator executionParadoxSwitchesValidator(Validator validator) {
-        return paradoxSwitchesBinding(validator).validator();
     }
 
     @Bean
@@ -150,19 +99,7 @@ class TimelineExecutionRulesConfiguration {
         return new ExecutionRulesBinding<>(ParadoxResolutionRulesProperties.class, RULES_PREFIX, validator);
     }
 
-    private static ExecutionRulesBinding<WeaverChainRulesProperties> weaverChainBinding(Validator validator) {
-        return new ExecutionRulesBinding<>(WeaverChainRulesProperties.class, VICTORY_PREFIX, validator);
-    }
-
-    private static ExecutionRulesBinding<TapestryRulesProperties> tapestryBinding(Validator validator) {
-        return new ExecutionRulesBinding<>(TapestryRulesProperties.class, TapestryRulesProperties.PREFIX, validator);
-    }
-
     private static ExecutionRulesBinding<FactionBetWindowRulesProperties> factionBetWindowBinding(Validator validator) {
         return new ExecutionRulesBinding<>(FactionBetWindowRulesProperties.class, RULES_PREFIX, validator);
-    }
-
-    private static ExecutionRulesBinding<ParadoxRulesProperties> paradoxSwitchesBinding(Validator validator) {
-        return new ExecutionRulesBinding<>(ParadoxRulesProperties.class, RULES_PREFIX + ".paradox", validator);
     }
 }

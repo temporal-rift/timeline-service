@@ -10,6 +10,8 @@ public interface ReplayRoundActionsUseCase {
 
     void retireThrough(UUID gameId, int eraNumber);
 
+    void endGame(UUID gameId);
+
     void receive(Coordinate coordinate, FrozenRound input);
 
     void requestResolution(UUID gameId, int eraNumber);

@@ -4,18 +4,38 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.ObjectiveRules;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 public interface FutureEventEraIndexPortContract {
 
     FutureEventEraIndexPort eraIndex();
+
+    @Test
+    default void latestConnectionEraIgnoresUninitializedRowsButIncludesClearedLineages() {
+        var index = eraIndex();
+        var game = UUID.randomUUID();
+        var other = UUID.randomUUID();
+        var empty = WeaverConnections.atOpening(WeaverConnections.Lineage.EMPTY, Map.of(), List.of());
+        index.open(new EraOpeningPublished(other, 5, List.of()));
+        index.saveConnections(other, 5, empty);
+        index.open(new EraOpeningPublished(game, 3, List.of()));
+        assertThat(index.latestConnectionEra(game)).isEmpty();
+        index.open(new EraOpeningPublished(game, 2, List.of()));
+        index.saveConnections(game, 2, empty);
+        assertThat(index.latestConnectionEra(game)).contains(2);
+        index.saveConnections(game, 3, empty);
+        assertThat(index.latestConnectionEra(game)).contains(3);
+    }
 
     @Test
     default void originalSeatsAreImmutableAcrossRedeliveryAndScopedToTheGame() {

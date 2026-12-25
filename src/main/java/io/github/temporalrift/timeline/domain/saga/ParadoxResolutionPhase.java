@@ -189,9 +189,8 @@ public record ParadoxResolutionPhase(
      * One paradox still open in this phase, carrying the {@code revealIndex} its affected event was drawn at and
      * its originally detected {@code type} plus {@code affectedOutcomeIds} — needed at close time to tell whether
      * re-detection on the affected event still reports this same finding (persists) or not (resolved).
-     * {@code affectedOutcomeIds} disambiguates two findings of the
-     * same {@code type} on one event (e.g. two chains' pending links each tripping {@code CHAIN_CONFLICT}) —
-     * matching on {@code type} alone would treat clearing either one as clearing both.
+     * A new tie can involve different outcomes on the same event. Matching only by type would keep the
+     * original finding open even when its affected outcomes changed.
      */
     public record PendingParadox(
             UUID paradoxId, ParadoxType type, List<UUID> affectedOutcomeIds, UUID affectedEventId, int revealIndex) {

@@ -1,7 +1,6 @@
 package io.github.temporalrift.timeline.infrastructure.adapter.out.inmemory;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -31,15 +30,6 @@ class InMemoryEraPlayersAdapter implements EraPlayersPort {
     @Override
     public Optional<List<UUID>> find(UUID gameId, int eraNumber) {
         return rosters.find(new EraKey(gameId, eraNumber));
-    }
-
-    @Override
-    public Optional<Integer> findLatestEraNumber(UUID gameId) {
-        return rosters.entries(roster -> true).stream()
-                .map(Map.Entry::getKey)
-                .filter(key -> key.gameId().equals(gameId))
-                .map(EraKey::eraNumber)
-                .max(Integer::compare);
     }
 
     private record EraKey(UUID gameId, int eraNumber) {}

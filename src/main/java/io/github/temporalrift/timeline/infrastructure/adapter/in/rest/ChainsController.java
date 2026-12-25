@@ -32,8 +32,7 @@ class ChainsController implements ChainsApi {
                 ? null
                 : new PendingChainLink(
                         result.pendingLink().eventId(), result.pendingLink().outcomeId());
-        return ResponseEntity.ok(new ChainResponse(
-                        result.chainId(), ChainStatus.valueOf(result.status().name()), result.chainLength(), links)
+        return ResponseEntity.ok(new ChainResponse(result.chainId(), ChainStatus.ACTIVE, result.chainLength(), links)
                 .pendingLink(pendingLink)
                 .protectionArmed(result.protectionArmed()));
     }

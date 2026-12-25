@@ -6,7 +6,7 @@
             https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
 
   <!--
-      Append-only event store. Aggregates (FutureEvent, WeaverChain) are rebuilt by replaying their
+        Append-only event store. Future events are rebuilt by replaying their
       stream. sequence_nr is the per-aggregate optimistic-concurrency guard.
   -->
   <changeSet id="001-create-event-store" author="timeline-service">

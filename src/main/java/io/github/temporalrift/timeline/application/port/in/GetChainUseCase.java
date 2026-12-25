@@ -3,8 +3,8 @@ package io.github.temporalrift.timeline.application.port.in;
 import java.util.List;
 import java.util.UUID;
 
-import io.github.temporalrift.timeline.domain.weaverchain.ChainLink;
-import io.github.temporalrift.timeline.domain.weaverchain.ChainStatus;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Link;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 
 /** Reads one Weaver player's own chain state for the gated chains endpoint. */
 public interface GetChainUseCase {
@@ -19,11 +19,9 @@ public interface GetChainUseCase {
      */
     Result get(UUID gameId, UUID playerId);
 
-    record Result(
-            UUID chainId,
-            ChainStatus status,
-            int chainLength,
-            List<ChainLink> links,
-            ChainLink pendingLink,
-            boolean protectionArmed) {}
+    record Result(UUID chainId, List<Link> links, Target pendingLink, boolean protectionArmed) {
+        public int chainLength() {
+            return links.size();
+        }
+    }
 }

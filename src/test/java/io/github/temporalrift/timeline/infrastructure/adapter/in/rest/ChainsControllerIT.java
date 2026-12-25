@@ -23,11 +23,11 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import io.github.temporalrift.timeline.TestSecurityConfig;
 import io.github.temporalrift.timeline.application.port.in.GetChainUseCase;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Link;
+import io.github.temporalrift.timeline.domain.event.WeaverConnectionStatePublished.Target;
 import io.github.temporalrift.timeline.domain.membership.NotGameParticipantException;
 import io.github.temporalrift.timeline.domain.membership.NotWeaverException;
-import io.github.temporalrift.timeline.domain.weaverchain.ChainLink;
 import io.github.temporalrift.timeline.domain.weaverchain.ChainNotFoundException;
-import io.github.temporalrift.timeline.domain.weaverchain.ChainStatus;
 import io.github.temporalrift.timeline.infrastructure.config.PlayerAuthenticationToken;
 import io.github.temporalrift.timeline.infrastructure.config.SecurityConfig;
 import io.github.temporalrift.timeline.shared.PlayerPrincipal;
@@ -64,8 +64,8 @@ class ChainsControllerIT {
     @DisplayName("weaver with a chain — returns chain state")
     void getChain_weaverWithChain_returnsChainState() throws Exception {
         given(getChainUseCase.get(GAME_ID, PLAYER_ID))
-                .willReturn(new GetChainUseCase.Result(
-                        CHAIN_ID, ChainStatus.ACTIVE, 1, List.of(new ChainLink(EVENT_ID, OUTCOME_ID, 2)), null, true));
+                .willReturn(
+                        new GetChainUseCase.Result(CHAIN_ID, List.of(new Link(EVENT_ID, OUTCOME_ID, 2)), null, false));
 
         mockMvc.perform(get("/api/v1/games/{gameId}/chains", GAME_ID).with(auth()))
                 .andExpect(status().isOk())
@@ -76,7 +76,7 @@ class ChainsControllerIT {
                 .andExpect(jsonPath("$.links[0].outcomeId").value(OUTCOME_ID.toString()))
                 .andExpect(jsonPath("$.links[0].eraNumber").value(2))
                 .andExpect(jsonPath("$.pendingLink").doesNotExist())
-                .andExpect(jsonPath("$.protectionArmed").value(true));
+                .andExpect(jsonPath("$.protectionArmed").value(false));
 
         then(getChainUseCase).should().get(GAME_ID, PLAYER_ID);
     }
@@ -85,8 +85,7 @@ class ChainsControllerIT {
     @DisplayName("weaver with a pending link — reported distinctly from confirmed links")
     void getChain_weaverWithPendingLink_returnsPendingLinkSeparately() throws Exception {
         given(getChainUseCase.get(GAME_ID, PLAYER_ID))
-                .willReturn(new GetChainUseCase.Result(
-                        CHAIN_ID, ChainStatus.ACTIVE, 0, List.of(), new ChainLink(EVENT_ID, OUTCOME_ID, 2), false));
+                .willReturn(new GetChainUseCase.Result(CHAIN_ID, List.of(), new Target(EVENT_ID, OUTCOME_ID), false));
 
         mockMvc.perform(get("/api/v1/games/{gameId}/chains", GAME_ID).with(auth()))
                 .andExpect(status().isOk())
