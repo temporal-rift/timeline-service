@@ -13,11 +13,10 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import io.github.temporalrift.timeline.domain.execution.InvalidExecutionRulesException;
 import io.github.temporalrift.timeline.domain.port.out.ExecutionRules;
-import io.github.temporalrift.timeline.domain.port.out.ForesightRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.TapestryRulesPort;
 import io.github.temporalrift.timeline.domain.weaverchain.TapestryProtection;
 
-/** The Tapestry and Foresight rules bind with their defaults and are served from an execution context. */
+/** Execution context overrides for Tapestry and the faction bet window. */
 class BalanceRuleSwitchesTest {
 
     private static final Validator VALIDATOR =
@@ -25,8 +24,6 @@ class BalanceRuleSwitchesTest {
 
     private final ExecutionRulesBinding<TapestryRulesProperties> tapestry =
             new ExecutionRulesBinding<>(TapestryRulesProperties.class, "game.rules.tapestry", VALIDATOR);
-    private final ExecutionRulesBinding<ForesightRulesProperties> foresight =
-            new ExecutionRulesBinding<>(ForesightRulesProperties.class, "game.rules.foresight", VALIDATOR);
 
     @Test
     void tapestryKeepsTheConflictUnlessConfiguredToAbsorbIt() {
@@ -64,19 +61,6 @@ class BalanceRuleSwitchesTest {
     }
 
     @Test
-    void writingsPerEraDefaultsToOneAndRejectsZero() {
-        assertThat(foresight.bind(Map.of()).writingsPerEra()).isEqualTo(1);
-        assertThat(foresight
-                        .bind(Map.of("game.rules.foresight.writings-per-era", "3"))
-                        .writingsPerEra())
-                .isEqualTo(3);
-        var zero = Map.of("game.rules.foresight.writings-per-era", "0");
-        assertThatThrownBy(() -> foresight.bind(zero))
-                .isInstanceOf(InvalidExecutionRulesException.class)
-                .hasMessageContaining("game.rules.foresight.writings-per-era");
-    }
-
-    @Test
     void betWindowDefaultsToRoundTwoAndRejectsValuesOutsideOneToThree() {
         var window = new ExecutionRulesBinding<>(FactionBetWindowRulesProperties.class, "game.rules", VALIDATOR);
         assertThat(window.bind(Map.of()).factionBetLatestRound()).isEqualTo(2);
@@ -89,16 +73,5 @@ class BalanceRuleSwitchesTest {
                     .isInstanceOf(InvalidExecutionRulesException.class)
                     .hasMessageContaining("game.rules.faction-bet-latest-round");
         }
-    }
-
-    @Test
-    void aContextServesItsOwnWritingCap() {
-        var context = new ExecutionRules.Rules("f".repeat(64), Map.of("game.rules.foresight.writings-per-era", "3"));
-        ExecutionRules active = () -> Optional.of(context);
-
-        var port = ExecutionRulesBinding.servedFrom(
-                ForesightRulesPort.class, active, foresight, new ForesightRulesProperties(1));
-
-        assertThat(port.writingsPerEra()).isEqualTo(3);
     }
 }

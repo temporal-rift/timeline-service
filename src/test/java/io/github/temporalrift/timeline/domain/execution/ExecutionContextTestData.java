@@ -68,7 +68,6 @@ public final class ExecutionContextTestData {
         properties.put("game.rules.probability.ceiling", 90);
         properties.put("game.rules.probability.momentum-bonus", 10);
         properties.put("game.rules.probability.rally-multiplier", 1.5);
-        properties.put("game.rules.probability.thread-shift", 10);
         properties.put("game.rules.probability.band-low-max", 30);
         properties.put("game.rules.probability.band-medium-max", 60);
         properties.put("game.rules.paradox-resolution-timer-seconds", 2);

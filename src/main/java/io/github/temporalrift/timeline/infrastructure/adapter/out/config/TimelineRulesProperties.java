@@ -26,9 +26,7 @@ public record TimelineRulesProperties(
         int bandMediumMax,
         int momentumBonus,
         double rallyMultiplier,
-        int threadShift,
-        @DefaultValue("5") int objectiveMarkThreadShift,
-        @DefaultValue("true") boolean erasedWeightToWrittenOutcome)
+        @DefaultValue("5") int objectiveMarkThreadShift)
         implements ProbabilityRulesPort, ProbabilityBandRulesPort {
 
     public TimelineRulesProperties {
@@ -43,7 +41,6 @@ public record TimelineRulesProperties(
         requireAmplifyMultiplier(amplifyMultiplier);
         requireBandThresholds(bandLowMax, bandMediumMax);
         requirePositive(momentumBonus, "momentum-bonus");
-        requireNonNegative(threadShift, "thread-shift");
         requirePositive(objectiveMarkThreadShift, "objective-mark-thread-shift");
         if (objectiveMarkThreadShift * rallyMultiplier > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Boosted objective-mark-thread-shift exceeds integer range");
@@ -108,12 +105,6 @@ public record TimelineRulesProperties(
     private static void requirePositive(int value, String property) {
         if (value <= 0) {
             throw new IllegalArgumentException("game.rules.probability." + property + " must be positive");
-        }
-    }
-
-    private static void requireNonNegative(int value, String property) {
-        if (value < 0) {
-            throw new IllegalArgumentException("game.rules.probability." + property + " must be non-negative");
         }
     }
 
@@ -187,18 +178,8 @@ public record TimelineRulesProperties(
     }
 
     @Override
-    public int threadShift() {
-        return threadShift;
-    }
-
-    @Override
     public double rallyMultiplier() {
         return rallyMultiplier;
-    }
-
-    @Override
-    public boolean erasedWeightToWrittenOutcome() {
-        return erasedWeightToWrittenOutcome;
     }
 
     @Override
