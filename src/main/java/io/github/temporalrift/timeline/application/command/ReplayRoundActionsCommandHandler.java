@@ -903,19 +903,19 @@ class ReplayRoundActionsCommandHandler implements ReplayRoundActionsUseCase {
             if (!isSpecial(mimic, SPECIAL_ACTION_MIMIC) || cancelled.contains(mimic.envelopeEventId())) {
                 continue;
             }
-            if (!effectsByEvent.containsKey(mimic.targetEventId())) {
-                mimics.put(mimic, Optional.empty());
-                continue;
-            }
-            var event = events.find(mimic.targetEventId()).filter(candidate -> !candidate.stalled());
-            var source = event.flatMap(board -> effectiveSource(
-                    mimic,
-                    board,
-                    effectsByEvent.getOrDefault(board.id(), List.of()),
-                    byEnvelopeId,
-                    eraIndex.objectiveRules(gameId).orElseThrow()));
+            var effects = effectsByEvent.getOrDefault(mimic.targetEventId(), List.of());
+            Optional<CopySource> source = effects.isEmpty()
+                    ? Optional.empty()
+                    : events.find(mimic.targetEventId())
+                            .filter(candidate -> !candidate.stalled())
+                            .flatMap(board -> effectiveSource(
+                                    mimic,
+                                    board,
+                                    effects,
+                                    byEnvelopeId,
+                                    eraIndex.objectiveRules(gameId).orElseThrow()));
             mimics.put(mimic, source.map(CopySource::actor));
-            source.ifPresent(copy -> effectsByEvent.get(mimic.targetEventId()).add(copyEffect(mimic, copy, rallies)));
+            source.ifPresent(copy -> effects.add(copyEffect(mimic, copy, rallies)));
         }
         return mimics;
     }
