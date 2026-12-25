@@ -22,11 +22,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -43,7 +47,6 @@ import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.Ev
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPayload;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.GameStartedPlayer;
 import io.github.temporalrift.asyncapi.sessionevents.GeneratedChannelContract.ObjectiveMarkRules;
-import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.CascadeCarriedForwardEvent;
 import io.github.temporalrift.timeline.domain.event.EraOpeningPublished;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
@@ -62,7 +65,6 @@ import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort.CascadeCarryForward;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
-import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Reservation;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
@@ -101,9 +103,6 @@ class EventsDrawnGameEventHandlerTest {
     TimelineEventPublisher publisher;
 
     @Mock
-    WeaverChainSagaUseCase weaverChainSaga;
-
-    @Mock
     ProbabilityRulesPort rules;
 
     @Spy
@@ -115,6 +114,7 @@ class EventsDrawnGameEventHandlerTest {
 
     @BeforeEach
     void setUp() {
+        lenient().when(eraIndex.objectiveEras(any())).thenCallRealMethod();
         lenient().when(rules.probabilityFloor()).thenReturn(0);
         lenient().when(rules.probabilityCeiling()).thenReturn(90);
         lenient().when(gameScope.admits(any())).thenReturn(true);
@@ -123,7 +123,6 @@ class EventsDrawnGameEventHandlerTest {
                 eraIndex,
                 cascadeCarryForward,
                 publisher,
-                weaverChainSaga,
                 rules,
                 objectMapper,
                 clock,
@@ -184,7 +183,7 @@ class EventsDrawnGameEventHandlerTest {
                                 new EventsDrawnOutcome(z, 2, "c", 20)),
                         CarryOverState.STALLED)));
         given(processedEvents.claim(any(), eq(CONSUMER))).willReturn(true);
-        given(eraIndex.objectiveEras(game)).willReturn(5);
+        pinRules(game);
         given(eraIndex.reservation(game, 1)).willReturn(Optional.of(new Reservation(prophet, catalog, 1)));
         given(eraIndex.connections(game, 1))
                 .willReturn(Optional.of(WeaverConnections.atOpening(
@@ -217,6 +216,8 @@ class EventsDrawnGameEventHandlerTest {
         consumer.handle(KafkaTestMessages.withHeaders(payload, UUID.randomUUID(), EVENT_TYPE, 1));
         given(eraIndex.opening(game, 2)).willReturn(Optional.of(expected));
         consumer.handle(KafkaTestMessages.withHeaders(payload, UUID.randomUUID(), EVENT_TYPE, 1));
+        then(futureEvents).should(never()).append(eq(id), any(FutureEventDrafted.class));
+        then(futureEvents).should().append(eq(id), any(EraStateCleared.class));
         then(eraIndex).should().add(id, game, 2, 0);
         then(futureEvents).should(never()).findById(other);
         then(publisher).should().publish(argThat(message -> expected.equals(message.payload())));
@@ -280,7 +281,7 @@ class EventsDrawnGameEventHandlerTest {
                                         new EventsDrawnOutcome(z, 2, "c", 20)),
                                 CarryOverState.FRESH)));
         given(processedEvents.claim(any(), eq(CONSUMER))).willReturn(true);
-        given(eraIndex.objectiveEras(game)).willReturn(5);
+        pinRules(game);
         given(eraIndex.connections(game, 4))
                 .willReturn(Optional.of(WeaverConnections.atOpening(
                         WeaverConnections.Lineage.EMPTY,
@@ -318,6 +319,76 @@ class EventsDrawnGameEventHandlerTest {
         order.verify(publisher).publish(argThat(message -> opening.equals(message.payload())));
     }
 
+    static Stream<ObjectiveMarkRules> invalidLaunchRules() {
+        return Stream.of(
+                null, new ObjectiveMarkRules(0, 1), new ObjectiveMarkRules(4, 1), new ObjectiveMarkRules(5, 2));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidLaunchRules")
+    void invalidLaunchCannotPinRules(ObjectiveMarkRules rules) {
+        var game = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        var players = List.of(new GameStartedPlayer(UUID.randomUUID(), "Ada"));
+        var payload = new GameStartedPayload(game, UUID.randomUUID(), players, 1, 21, rules);
+        var message = MessageBuilder.fromMessage(KafkaTestMessages.withHeaders(payload, event, "GameStarted", 1))
+                .setHeader("gameId", game.toString())
+                .build();
+        given(processedEvents.claim(event, "futureevent.rules")).willReturn(true);
+
+        assertThatThrownBy(() -> consumer.pinRules(message)).isInstanceOf(IllegalArgumentException.class);
+        then(eraIndex).should(never()).pinObjectiveRules(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 6})
+    void rejectsEmptyOpeningOrEraOutsideLaunchBounds(int era) {
+        var game = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        pinRules(game);
+        given(processedEvents.claim(event, CONSUMER)).willReturn(true);
+        var draw = era == 1 ? new EventsDrawnPayload(game, era, List.of()) : validDraw(game, era);
+        var message = KafkaTestMessages.withHeaders(draw, event, EVENT_TYPE, 1);
+
+        assertThatThrownBy(() -> consumer.handle(message))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Invalid objective era");
+        then(futureEvents).shouldHaveNoInteractions();
+        then(publisher).shouldHaveNoInteractions();
+    }
+
+    private static EventsDrawnPayload validDraw(UUID game, int era) {
+        return new EventsDrawnPayload(
+                game,
+                era,
+                List.of(new EventsDrawnFutureEvent(
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        EventTheme.SURVIVAL,
+                        List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
+                        "draw",
+                        List.of(
+                                new EventsDrawnOutcome(UUID.randomUUID(), 0, "a", 50),
+                                new EventsDrawnOutcome(UUID.randomUUID(), 1, "b", 30),
+                                new EventsDrawnOutcome(UUID.randomUUID(), 2, "c", 20)),
+                        CarryOverState.FRESH)));
+    }
+
+    @Test
+    void revealBeforeGameStartedCannotDraftOrPublish() {
+        var game = UUID.randomUUID();
+        var id = UUID.randomUUID();
+        var draw = validDraw(game, 1);
+        given(processedEvents.claim(id, CONSUMER)).willReturn(true);
+        var message = KafkaTestMessages.withHeaders(draw, id, EVENT_TYPE, 1);
+        assertThatThrownBy(() -> consumer.handle(message))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Missing game rules");
+        then(futureEvents).shouldHaveNoInteractions();
+        then(publisher).shouldHaveNoInteractions();
+        then(cascadeCarryForward).shouldHaveNoInteractions();
+    }
+
     @Test
     @DisplayName("matching event type — drafts one FutureEvent and one index row per drawn event")
     void handle_matchingEventType_draftsFutureEventsAndIndexRows() {
@@ -326,26 +397,10 @@ class EventsDrawnGameEventHandlerTest {
         var eraNumber = 1;
         var futureEventId1 = UUID.randomUUID();
         var futureEventId2 = UUID.randomUUID();
+        pinRules(gameId);
+        given(eraIndex.open(any())).willReturn(true);
         var payload = new EventsDrawnPayload(
-                gameId,
-                eraNumber,
-                List.of(
-                        new EventsDrawnFutureEvent(
-                                futureEventId1,
-                                null,
-                                null,
-                                null,
-                                "first",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "a", 50)),
-                                CarryOverState.FRESH),
-                        new EventsDrawnFutureEvent(
-                                futureEventId2,
-                                null,
-                                null,
-                                null,
-                                "second",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "b", 100)),
-                                CarryOverState.FRESH)));
+                gameId, eraNumber, List.of(freshCard(futureEventId1), freshCard(futureEventId2)));
         given(processedEvents.claim(eventId, CONSUMER)).willReturn(true);
 
         consumer.handle(KafkaTestMessages.withHeaders(payload, eventId, EVENT_TYPE, 1));
@@ -365,61 +420,40 @@ class EventsDrawnGameEventHandlerTest {
         then(futureEvents).should(never()).append(any(), any());
     }
 
-    @Test
-    @DisplayName("event already indexed for this era (STALL carry-over) — not re-drafted or re-indexed, "
-            + "but its per-era state is cleared")
-    void handle_eventAlreadyCarriedOverThisEra_skipsDraftingThatEvent() {
-        var eventId = UUID.randomUUID();
-        var gameId = UUID.randomUUID();
-        var eraNumber = 2;
-        var carriedOverEventId = UUID.randomUUID();
-        var freshEventId = UUID.randomUUID();
-        var stalledEventId = UUID.randomUUID();
-        var carriedOutcome = new Outcome(UUID.randomUUID(), "a", 100, true, false);
-        var carried = FutureEvent.replay(
-                carriedOverEventId, List.of(new FutureEventDrafted(carriedOverEventId, List.of(carriedOutcome))));
-        given(processedEvents.claim(eventId, CONSUMER)).willReturn(true);
-        given(eraIndex.findByGameIdAndEraNumber(gameId, eraNumber))
-                .willReturn(List.of(new IndexedEventId(carriedOverEventId, 0)));
-        given(futureEvents.findById(carriedOverEventId)).willReturn(carried);
-        var payload = new EventsDrawnPayload(
-                gameId,
-                eraNumber,
-                List.of(
-                        new EventsDrawnFutureEvent(
-                                carriedOverEventId,
-                                null,
-                                null,
-                                null,
-                                "carried",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "a", 100)),
-                                CarryOverState.CASCADED),
-                        new EventsDrawnFutureEvent(
-                                freshEventId,
-                                null,
-                                null,
-                                null,
-                                "fresh",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "b", 100)),
-                                CarryOverState.FRESH),
-                        new EventsDrawnFutureEvent(
-                                stalledEventId,
-                                null,
-                                null,
-                                null,
-                                "stalled",
-                                List.of(new EventsDrawnOutcome(UUID.randomUUID(), null, "c", 100)),
-                                CarryOverState.STALLED)));
+    private void pinRules(UUID game) {
+        given(eraIndex.objectiveRules(game))
+                .willReturn(Optional.of(new FutureEventEraIndexPort.ObjectiveRules(5, List.of(UUID.randomUUID()))));
+    }
 
-        consumer.handle(KafkaTestMessages.withHeaders(payload, eventId, EVENT_TYPE, 1));
+    private EventsDrawnFutureEvent freshCard(UUID id) {
+        var outcome = UUID.randomUUID();
+        given(futureEvents.findById(id))
+                .willReturn(FutureEvent.replay(
+                        id, List.of(new FutureEventDrafted(id, List.of(new Outcome(outcome, "a", 100))))));
+        return new EventsDrawnFutureEvent(
+                id,
+                UUID.randomUUID(),
+                EventTheme.SURVIVAL,
+                List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
+                "fresh",
+                List.of(new EventsDrawnOutcome(outcome, 0, "a", 100)),
+                CarryOverState.FRESH);
+    }
 
-        then(futureEvents).should(never()).append(eq(carriedOverEventId), any(FutureEventDrafted.class));
-        then(futureEvents).should().append(eq(carriedOverEventId), any(EraStateCleared.class));
-        then(eraIndex).should(never()).add(eq(carriedOverEventId), any(), anyInt(), anyInt());
-        then(futureEvents).should().append(eq(freshEventId), any(FutureEventDrafted.class));
-        then(eraIndex).should().add(freshEventId, gameId, eraNumber, 1);
-        then(futureEvents).should().append(eq(stalledEventId), any(FutureEventDrafted.class));
-        then(eraIndex).should().add(stalledEventId, gameId, eraNumber, 2);
+    private void givenPreviousCascade(UUID game, UUID id) {
+        pinRules(game);
+        given(eraIndex.open(any())).willReturn(true);
+        given(eraIndex.connections(game, 1))
+                .willReturn(Optional.of(WeaverConnections.atOpening(
+                        WeaverConnections.Lineage.EMPTY,
+                        Map.of(
+                                id,
+                                new WeaverConnections.Print(
+                                        Theme.SURVIVAL, List.of(Theme.INFRASTRUCTURE, Theme.POLITICS))),
+                        List.of())));
+        given(eraIndex.settlement(game, 1))
+                .willReturn(Optional.of(new EraResolutionCompleted(
+                        game, 1, List.of(new TerminalResolution(id, 0, TerminalState.CASCADED, null)))));
     }
 
     @Test
@@ -443,8 +477,7 @@ class EventsDrawnGameEventHandlerTest {
                                 new Outcome(otherOutcomeId, "b", 35),
                                 new Outcome(thirdOutcomeId, "c", 25)))));
         given(processedEvents.claim(eventId, CONSUMER)).willReturn(true);
-        given(eraIndex.findByGameIdAndEraNumber(gameId, eraNumber))
-                .willReturn(List.of(new IndexedEventId(carriedOverEventId, 0)));
+        givenPreviousCascade(gameId, carriedOverEventId);
         given(futureEvents.findById(carriedOverEventId)).willReturn(carried);
         given(cascadeCarryForward.findByGameAndEra(gameId, eraNumber))
                 .willReturn(List.of(new CascadeCarryForward(player, carriedOverEventId, erasedOutcomeId)));
@@ -453,9 +486,9 @@ class EventsDrawnGameEventHandlerTest {
                 eraNumber,
                 List.of(new EventsDrawnFutureEvent(
                         carriedOverEventId,
-                        null,
-                        null,
-                        null,
+                        UUID.randomUUID(),
+                        EventTheme.SURVIVAL,
+                        List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
                         "carried",
                         List.of(
                                 new EventsDrawnOutcome(erasedOutcomeId, null, "a", 40),
@@ -469,10 +502,7 @@ class EventsDrawnGameEventHandlerTest {
                 .filteredOn(o -> o.outcomeId().equals(erasedOutcomeId))
                 .allSatisfy(o -> assertThat(o.annihilated()).isTrue());
         then(cascadeCarryForward).should().delete(gameId, eraNumber, carriedOverEventId, erasedOutcomeId);
-        then(weaverChainSaga).should().annihilateOutcome(gameId, eraNumber, carriedOverEventId, erasedOutcomeId);
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        assertThat(captor.getValue().payload()).isInstanceOf(CascadeCarriedForwardEvent.class);
+        then(publisher).should().publish(argThat(message -> message.payload() instanceof CascadeCarriedForwardEvent));
     }
 
     @Test
@@ -496,8 +526,7 @@ class EventsDrawnGameEventHandlerTest {
                                 new Outcome(outcomeB, "b", 35),
                                 new Outcome(outcomeC, "c", 25)))));
         given(processedEvents.claim(eventId, CONSUMER)).willReturn(true);
-        given(eraIndex.findByGameIdAndEraNumber(gameId, eraNumber))
-                .willReturn(List.of(new IndexedEventId(carriedOverEventId, 0)));
+        givenPreviousCascade(gameId, carriedOverEventId);
         given(futureEvents.findById(carriedOverEventId)).willReturn(carried);
         given(cascadeCarryForward.findByGameAndEra(gameId, eraNumber))
                 .willReturn(List.of(
@@ -508,9 +537,9 @@ class EventsDrawnGameEventHandlerTest {
                 eraNumber,
                 List.of(new EventsDrawnFutureEvent(
                         carriedOverEventId,
-                        null,
-                        null,
-                        null,
+                        UUID.randomUUID(),
+                        EventTheme.SURVIVAL,
+                        List.of(EventTheme.INFRASTRUCTURE, EventTheme.POLITICS),
                         "carried",
                         List.of(
                                 new EventsDrawnOutcome(outcomeA, null, "a", 40),
@@ -527,9 +556,8 @@ class EventsDrawnGameEventHandlerTest {
         then(cascadeCarryForward).should().delete(gameId, eraNumber, carriedOverEventId, outcomeA);
         then(cascadeCarryForward).should().delete(gameId, eraNumber, carriedOverEventId, outcomeB);
         then(futureEvents).should(never()).append(eq(carriedOverEventId), any(OutcomeAnnihilated.class));
-        then(weaverChainSaga).should(never()).annihilateOutcome(any(), anyInt(), any(), any());
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should(times(2)).publish(captor.capture());
+        then(publisher).should(times(3)).publish(captor.capture());
         assertThat(captor.getAllValues().stream()
                         .map(TimelineEventEnvelope::payload)
                         .filter(SpecialRejectedEvent.class::isInstance)
@@ -556,19 +584,18 @@ class EventsDrawnGameEventHandlerTest {
         var targetOutcomeId = UUID.randomUUID();
         var player = UUID.randomUUID();
         given(processedEvents.claim(eventId, CONSUMER)).willReturn(true);
-        given(eraIndex.findByGameIdAndEraNumber(gameId, eraNumber)).willReturn(List.of());
+        givenPreviousCascade(gameId, targetEventId);
         given(cascadeCarryForward.findByGameAndEra(gameId, eraNumber))
                 .willReturn(List.of(new CascadeCarryForward(player, targetEventId, targetOutcomeId)));
-        var payload = new EventsDrawnPayload(gameId, eraNumber, List.of());
+        var payload = new EventsDrawnPayload(gameId, eraNumber, List.of(freshCard(UUID.randomUUID())));
 
         consumer.handle(KafkaTestMessages.withHeaders(payload, eventId, EVENT_TYPE, 1));
 
         then(cascadeCarryForward).should().delete(gameId, eraNumber, targetEventId, targetOutcomeId);
         then(futureEvents).should(never()).findById(targetEventId);
-        then(weaverChainSaga).should(never()).annihilateOutcome(any(), anyInt(), any(), any());
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should().publish(captor.capture());
-        var rejected = (SpecialRejectedEvent) captor.getValue().payload();
+        then(publisher).should(times(2)).publish(captor.capture());
+        var rejected = (SpecialRejectedEvent) captor.getAllValues().getFirst().payload();
         assertThat(rejected.specialAction()).isEqualTo("CASCADE");
         assertThat(rejected.targetEventId()).isEqualTo(targetEventId);
         assertThat(rejected.targetOutcomeId()).isEqualTo(targetOutcomeId);

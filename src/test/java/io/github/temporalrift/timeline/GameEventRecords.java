@@ -18,6 +18,29 @@ public final class GameEventRecords {
 
     private GameEventRecords() {}
 
+    public static Map<String, Object> gameStarted(UUID game, List<UUID> seats) {
+        return envelope(game, "GameStarted", UUID.randomUUID(), gameStartedPayload(game, seats));
+    }
+
+    static Map<String, Object> gameStartedPayload(UUID game, List<UUID> seats) {
+        return Map.of(
+                "gameId",
+                game,
+                "lobbyId",
+                UUID.randomUUID(),
+                "players",
+                seats.stream()
+                        .map(id -> Map.of(
+                                "playerId", id, "playerName", id.toString().replace("-", "")))
+                        .toList(),
+                "totalFactions",
+                seats.size(),
+                "deckSize",
+                30,
+                "objectiveMarkRules",
+                Map.of("maxEras", 5, "maxMarksPerEra", 1));
+    }
+
     public static Map<String, Object> eraStarted(UUID gameId, UUID eventId, int eraNumber, List<UUID> playerIds) {
         return envelope(
                 gameId,

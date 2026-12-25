@@ -28,7 +28,37 @@ class GameEventsTestPublisher {
 
     private final Map<Round, Map<UUID, Map<String, Object>>> plans = new java.util.concurrent.ConcurrentHashMap<>();
 
+    private final Map<UUID, List<UUID>> rosters = new java.util.concurrent.ConcurrentHashMap<>();
+
+    void gameStarted(UUID game) {
+        gameStarted(game, List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()));
+    }
+
+    void gameStarted(UUID game, List<UUID> seats) {
+        rosters.put(game, List.copyOf(seats));
+        publish(game, "GameStarted", GameEventRecords.gameStartedPayload(game, seats));
+    }
+
+    void startGame(UUID game, List<UUID> seats) {
+        gameStarted(game, seats);
+        eraStarted(game, 1, seats);
+    }
+
+    private UUID available(Round round, String slot) {
+        var assigned = plans.getOrDefault(round, Map.of());
+        return rosters.get(round.game()).stream()
+                .filter(id -> !assigned.containsKey(id))
+                .findFirst()
+                .orElseGet(() -> rosters.get(round.game()).stream()
+                        .filter(id -> !assigned.get(id).containsKey(slot))
+                        .findFirst()
+                        .orElseThrow());
+    }
+
     private void slot(Round round, UUID player, String kind, Map<String, Object> value) {
+        if (!rosters.get(round.game()).contains(player)) {
+            throw new IllegalArgumentException("Test actor outside the launch roster");
+        }
         var actors = plans.computeIfAbsent(round, ignored -> new java.util.LinkedHashMap<>());
         var plan = actors.computeIfAbsent(player, id -> new HashMap<>(Map.of("playerId", id)));
         if (plan.putIfAbsent(kind, value) != null) {
@@ -122,6 +152,10 @@ class GameEventsTestPublisher {
                         List.of(Map.of(
                                 "eventId",
                                 eventId,
+                                "theme",
+                                "POLITICS",
+                                "successorThemes",
+                                List.of("SURVIVAL", "CONFLICT"),
                                 "title",
                                 "Test Future Event",
                                 "carryOverState",
@@ -145,7 +179,15 @@ class GameEventsTestPublisher {
             UUID targetEventId,
             String specialAction,
             UUID targetOutcomeId) {
-        special(gameId, eraNumber, roundNumber, UUID.randomUUID(), specialAction, targetEventId, targetOutcomeId);
+        var round = new Round(gameId, eraNumber, roundNumber);
+        special(
+                gameId,
+                eraNumber,
+                roundNumber,
+                available(round, "special"),
+                specialAction,
+                targetEventId,
+                targetOutcomeId);
     }
 
     void special(UUID game, int era, int round, UUID player, String kind, UUID event, UUID outcome) {
@@ -197,7 +239,8 @@ class GameEventsTestPublisher {
         payload.put("targetEventId", targetEventId);
         payload.put("sourceOutcomeId", sourceOutcomeId);
         payload.put("targetOutcomeId", targetOutcomeId);
-        slot(new Round(gameId, eraNumber, roundNumber), UUID.randomUUID(), "card", payload);
+        var round = new Round(gameId, eraNumber, roundNumber);
+        slot(round, available(round, "card"), "card", payload);
     }
 
     UUID paradoxResolutionCardPlayed(
@@ -238,10 +281,12 @@ class GameEventsTestPublisher {
     }
 
     Map<String, Object> freeze(UUID gameId, int eraNumber, int roundNumber) {
-        var actors = plans.remove(new Round(gameId, eraNumber, roundNumber));
-        var slots = actors == null
-                ? List.of(Map.of("playerId", new UUID(gameId.getMostSignificantBits(), 1)))
-                : List.copyOf(actors.values());
+        var key = new Round(gameId, eraNumber, roundNumber);
+        var actors = plans.getOrDefault(key, Map.of());
+        var slots = rosters.get(gameId).stream()
+                .map(player -> actors.getOrDefault(player, Map.of("playerId", player)))
+                .toList();
+        plans.remove(key);
         return Map.of(
                 "gameId",
                 gameId,

@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
@@ -11,6 +12,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 import io.github.temporalrift.timeline.domain.port.out.ExecutionProbe;
@@ -31,6 +34,69 @@ class InMemoryRuntimeIT {
             JsonMapper.builder().findAndAddModules().build();
 
     private final List<Map<String, Object>> published = new CopyOnWriteArrayList<>();
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void redriveRestoresLaunchThenOpeningThenTheMissingHalfOfTheRound(boolean closeFirst) {
+        try (var host = InMemoryTimelineHost.start(published::add).configureExecution()) {
+            var game = UUID.randomUUID();
+            var seats = List.of(UUID.randomUUID(), UUID.randomUUID());
+            var event = UUID.randomUUID();
+            var draw = GameEventRecords.threeOutcomeEventDrawn(
+                    game,
+                    UUID.randomUUID(),
+                    1,
+                    event,
+                    UUID.randomUUID(),
+                    50,
+                    UUID.randomUUID(),
+                    30,
+                    UUID.randomUUID(),
+                    20);
+            var delivery = host.delivery();
+            var index = host.bean(FutureEventEraIndexPort.class);
+            assertThatThrownBy(() -> delivery.accept(draw))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Missing game rules");
+            assertThat(index.opening(game, 1)).isEmpty();
+            assertThat(index.findByGameIdAndEraNumber(game, 1)).isEmpty();
+            assertThat(published).isEmpty();
+
+            var handoffs = host.bean(RoundHandoffPort.class);
+            var key = new Coordinate(game, 1, 1);
+            var close = GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 1);
+            var passes =
+                    seats.stream().map(player -> Map.of("playerId", player)).toList();
+            var plan = request(game, 1, passes, List.of());
+            var parked = closeFirst ? plan : close;
+            delivery.accept(closeFirst ? close : plan);
+            var waiting = handoffs.lock(key);
+            assertThat(waiting.closed()).isEqualTo(closeFirst);
+            assertThat(waiting.input() != null).isEqualTo(!closeFirst);
+            assertThatThrownBy(() -> delivery.accept(parked))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Missing game rules");
+            assertThat(handoffs.lock(key)).isEqualTo(waiting);
+
+            delivery.accept(GameEventRecords.gameStarted(game, seats));
+            delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, seats));
+            assertThatThrownBy(() -> delivery.accept(parked))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Missing objective opening");
+            delivery.accept(draw);
+            delivery.accept(draw);
+            assertThat(index.opening(game, 1).orElseThrow().events())
+                    .singleElement()
+                    .satisfies(card -> assertThat(card.eventId()).isEqualTo(event));
+            assertThat(handoffs.lock(key)).isEqualTo(waiting);
+            delivery.accept(parked);
+            delivery.accept(parked);
+            assertThat(handoffs.lock(key).settled()).isTrue();
+            await().atMost(Duration.ofSeconds(30))
+                    .untilAsserted(() -> assertThat(eventTypes(game))
+                            .containsExactly("EraOpeningPublished", "RoundResolutionSettled"));
+        }
+    }
 
     @Test
     void retirementSurvivesLateRequests() {
@@ -136,6 +202,7 @@ class InMemoryRuntimeIT {
     private void deliverEra(InMemoryTimelineHost host, UUID gameId) {
         var delivery = host.delivery();
         var player = UUID.randomUUID();
+        delivery.accept(GameEventRecords.gameStarted(gameId, List.of(player)));
         delivery.accept(GameEventRecords.eraStarted(gameId, UUID.randomUUID(), 1, List.of(player)));
         delivery.accept(GameEventRecords.twoOutcomeEventDrawn(
                 gameId, UUID.randomUUID(), 1, UUID.randomUUID(), UUID.randomUUID(), 70, UUID.randomUUID(), 30));
@@ -160,15 +227,17 @@ class InMemoryRuntimeIT {
             var eventId = UUID.randomUUID();
             var y = UUID.randomUUID();
             var delivery = host.delivery();
-            var mode = Map.of("gameId", game, "actionMode", "TWO_SLOT");
-            delivery.accept(GameEventRecords.envelope(game, "RoundActionModeSelected", UUID.randomUUID(), mode));
-            delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, List.of(actor, ally)));
+            var nullifier = UUID.randomUUID();
+            var seats = List.of(actor, ally, nullifier);
+            delivery.accept(GameEventRecords.gameStarted(game, seats));
+            delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, seats));
             delivery.accept(GameEventRecords.threeOutcomeEventDrawn(
                     game, UUID.randomUUID(), 1, eventId, y, 40, UUID.randomUUID(), 30, UUID.randomUUID(), 30));
             var declaration = Map.of("mode", "RALLY", "targetEventId", eventId, "targetOutcomeId", y);
             var plans = List.of(
                     Map.of("playerId", actor, "card", push(eventId, y), "declaration", declaration),
-                    Map.of("playerId", ally, "card", push(eventId, y)));
+                    Map.of("playerId", ally, "card", push(eventId, y)),
+                    nullify(nullifier, actor, "CARD"));
             var mask = List.of(Map.of("playerId", actor, "slot", "CARD"));
             var request = request(game, 1, plans, mask);
             delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 1));
@@ -180,6 +249,22 @@ class InMemoryRuntimeIT {
                             .probability())
                     .isEqualTo(55);
         }
+    }
+
+    private static Map<String, Object> nullify(UUID player, UUID target, String slot) {
+        return Map.of(
+                "playerId",
+                player,
+                "card",
+                Map.of(
+                        "cardInstanceId",
+                        UUID.randomUUID(),
+                        "cardType",
+                        "NULLIFY",
+                        "grade",
+                        "I",
+                        "nullifyTargets",
+                        List.of(Map.of("playerId", target, "slot", slot))));
     }
 
     private static Map<String, Object> push(UUID eventId, UUID y) {
@@ -204,27 +289,30 @@ class InMemoryRuntimeIT {
             var eventId = UUID.randomUUID();
             var y = UUID.randomUUID();
             var delivery = host.delivery();
-            var mode = Map.of("gameId", game, "actionMode", "TWO_SLOT");
-            delivery.accept(GameEventRecords.envelope(game, "RoundActionModeSelected", UUID.randomUUID(), mode));
-            delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, List.of(actor)));
+            var nullifier = UUID.randomUUID();
+            var seats = List.of(actor, nullifier);
+            delivery.accept(GameEventRecords.gameStarted(game, seats));
+            delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, seats));
             delivery.accept(GameEventRecords.threeOutcomeEventDrawn(
                     game, UUID.randomUUID(), 1, eventId, y, 40, UUID.randomUUID(), 30, UUID.randomUUID(), 30));
             var card = push(eventId, y);
             var special = Map.of("specialAction", "REWEAVE", "targetEventId", eventId, "targetOutcomeId", y);
             var plan = Map.of("playerId", actor, "card", card, "special", special);
             var mask = List.of(Map.of("playerId", actor, "slot", "SPECIAL"));
-            var request = request(game, 1, List.of(plan), mask);
+            var plans = List.of(plan, nullify(nullifier, actor, "SPECIAL"));
+            var request = request(game, 1, plans, mask);
             var events = host.bean(FutureEventRepository.class);
             delivery.accept(request);
             assertThat(events.findById(eventId).outcomes().getFirst().probability())
                     .isEqualTo(40);
             delivery.accept(GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 1));
             delivery.accept(request);
-            delivery.accept(request(game, 1, List.of(plan), mask));
+            delivery.accept(request(game, 1, plans, mask));
             assertThat(events.findById(eventId).outcomes().getFirst().probability())
                     .isEqualTo(50);
             await().atMost(Duration.ofSeconds(30))
-                    .untilAsserted(() -> assertThat(eventTypes(game)).containsExactly("RoundResolutionSettled"));
+                    .untilAsserted(() -> assertThat(eventTypes(game))
+                            .containsOnlyOnce("EraOpeningPublished", "RoundResolutionSettled"));
         }
     }
 
@@ -236,23 +324,7 @@ class InMemoryRuntimeIT {
             var event = UUID.randomUUID();
             var x = UUID.randomUUID();
             var delivery = host.delivery();
-            delivery.accept(GameEventRecords.envelope(
-                    game,
-                    "GameStarted",
-                    UUID.randomUUID(),
-                    Map.of(
-                            "gameId",
-                            game,
-                            "lobbyId",
-                            UUID.randomUUID(),
-                            "players",
-                            List.of(Map.of("playerId", actor, "playerName", "actor")),
-                            "totalFactions",
-                            1,
-                            "deckSize",
-                            30,
-                            "objectiveMarkRules",
-                            Map.of("maxEras", 5, "maxMarksPerEra", 1))));
+            delivery.accept(GameEventRecords.gameStarted(game, List.of(actor)));
             delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, List.of(actor)));
             delivery.accept(GameEventRecords.threeOutcomeEventDrawn(
                     game, UUID.randomUUID(), 1, event, x, 65, UUID.randomUUID(), 20, UUID.randomUUID(), 15));
@@ -307,8 +379,7 @@ class InMemoryRuntimeIT {
             var game = UUID.randomUUID();
             var actor = UUID.randomUUID();
             var delivery = host.delivery();
-            var mode = Map.of("gameId", game, "actionMode", "TWO_SLOT");
-            delivery.accept(GameEventRecords.envelope(game, "RoundActionModeSelected", UUID.randomUUID(), mode));
+            delivery.accept(GameEventRecords.gameStarted(game, List.of(actor)));
             delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, List.of(actor)));
             delivery.accept(GameEventRecords.threeOutcomeEventDrawn(
                     game,
@@ -342,7 +413,8 @@ class InMemoryRuntimeIT {
             var settled = "RoundResolutionSettled";
             await().atMost(Duration.ofSeconds(30))
                     .untilAsserted(() -> assertThat(eventTypes(game))
-                            .containsExactly(settled, "AdjustedBandsPublished", settled, settled));
+                            .containsSubsequence(
+                                    "EraOpeningPublished", settled, "AdjustedBandsPublished", settled, settled));
             var acknowledgements = published.stream()
                     .filter(event -> settled.equals(headers(event).get("eventType")))
                     .map(event -> JSON.readValue((byte[]) event.get("payload"), Map.class))

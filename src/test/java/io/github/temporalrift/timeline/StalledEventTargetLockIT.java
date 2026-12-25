@@ -62,7 +62,7 @@ class StalledEventTargetLockIT {
                 statement.execute("LOCK TABLE future_event_era_index IN ACCESS EXCLUSIVE MODE");
             }
             try {
-                publisher.eraStarted(gameId, 1, players);
+                publisher.startGame(gameId, players);
                 publisher.threeOutcomeEventDrawn(
                         gameId, 1, eventId, UUID.randomUUID(), 50, UUID.randomUUID(), 30, UUID.randomUUID(), 20);
                 await().atMost(Duration.ofSeconds(30))
@@ -106,6 +106,7 @@ class StalledEventTargetLockIT {
         var gameId = UUID.randomUUID();
         var eventId = UUID.randomUUID();
         var leaderId = UUID.randomUUID();
+        publisher.gameStarted(gameId);
         publisher.threeOutcomeEventDrawn(
                 gameId, 1, eventId, leaderId, 50, UUID.randomUUID(), 30, UUID.randomUUID(), 20);
         publisher.cardPlayed(gameId, 1, eventId, "STALL", null, null);

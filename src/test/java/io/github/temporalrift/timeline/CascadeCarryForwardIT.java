@@ -104,11 +104,12 @@ class CascadeCarryForwardIT {
         var eventId = UUID.randomUUID();
         var erasedOutcomeId = UUID.randomUUID();
 
+        publisher.gameStarted(gameId);
         publisher.threeOutcomeEventDrawn(
                 gameId, 1, eventId, UUID.randomUUID(), 40, UUID.randomUUID(), 35, erasedOutcomeId, 25);
         awaitEraIndexed(gameId);
-        publisher.specialActionPlayed(gameId, 1, eventId, "ANNIHILATE", erasedOutcomeId);
-        publisher.specialActionPlayed(gameId, 1, eventId, "CASCADE", erasedOutcomeId);
+        publisher.specialActionPlayed(gameId, 1, 2, eventId, "ANNIHILATE", erasedOutcomeId);
+        publisher.specialActionPlayed(gameId, 1, 2, eventId, "CASCADE", erasedOutcomeId);
         publisher.actionRoundClosed(gameId, 1, 1);
         publisher.actionRoundClosed(gameId, 1, 2);
         publisher.actionRoundClosed(gameId, 1, 3);
@@ -131,13 +132,14 @@ class CascadeCarryForwardIT {
     /** Drafts one event, arms a CASCADE against an outcome ANNIHILATEd in the same round, and STALLs the event
      * so it carries into era 2 — the only way anything is left for the carry-forward to apply to. */
     private void driveEra1ToStallWithAnArmedCascade(UUID gameId, UUID eventId, UUID erasedOutcomeId) {
+        publisher.gameStarted(gameId);
         publisher.threeOutcomeEventDrawn(
                 gameId, 1, eventId, erasedOutcomeId, 40, UUID.randomUUID(), 35, UUID.randomUUID(), 25);
         awaitEraIndexed(gameId);
 
-        publisher.specialActionPlayed(gameId, 1, eventId, "ANNIHILATE", erasedOutcomeId);
-        publisher.specialActionPlayed(gameId, 1, eventId, "CASCADE", erasedOutcomeId);
-        publisher.cardPlayed(gameId, 1, eventId, "STALL", null, null);
+        publisher.specialActionPlayed(gameId, 1, 2, eventId, "ANNIHILATE", erasedOutcomeId);
+        publisher.specialActionPlayed(gameId, 1, 2, eventId, "CASCADE", erasedOutcomeId);
+        publisher.cardPlayedInRound(gameId, 1, 2, eventId, "STALL", "II", null, null);
         publisher.actionRoundClosed(gameId, 1, 1);
         publisher.actionRoundClosed(gameId, 1, 2);
         publisher.actionRoundClosed(gameId, 1, 3);
@@ -167,6 +169,10 @@ class CascadeCarryForwardIT {
                 List.of(Map.of(
                         "eventId",
                         eventId,
+                        "theme",
+                        "POLITICS",
+                        "successorThemes",
+                        List.of("SURVIVAL", "CONFLICT"),
                         "title",
                         "Test Future Event",
                         "carryOverState",

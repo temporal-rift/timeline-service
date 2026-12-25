@@ -58,7 +58,7 @@ class ParadoxResolutionPlayerSubmissionIT {
         var thirdOutcomeId = UUID.randomUUID();
         var players = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
 
-        publisher.eraStarted(gameId, eraNumber, players);
+        publisher.startGame(gameId, players);
         publisher.threeOutcomeEventDrawn(
                 gameId, eraNumber, paradoxedEventId, firstOutcomeId, 50, secondOutcomeId, 31, thirdOutcomeId, 19);
         awaitFutureEventsIndexed(gameId, eraNumber, 1);
@@ -100,7 +100,7 @@ class ParadoxResolutionPlayerSubmissionIT {
         var thirdOutcomeId = UUID.randomUUID();
         var players = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
 
-        publisher.eraStarted(gameId, eraNumber, players);
+        publisher.startGame(gameId, players);
         publisher.threeOutcomeEventDrawn(
                 gameId, eraNumber, paradoxedEventId, firstOutcomeId, 50, secondOutcomeId, 31, thirdOutcomeId, 19);
         awaitFutureEventsIndexed(gameId, eraNumber, 1);
@@ -143,7 +143,7 @@ class ParadoxResolutionPlayerSubmissionIT {
         var secondOutcomeId = UUID.randomUUID();
         var players = List.of(UUID.randomUUID(), UUID.randomUUID());
 
-        publisher.eraStarted(gameId, eraNumber, players);
+        publisher.startGame(gameId, players);
         publisher.threeOutcomeEventDrawn(
                 gameId, eraNumber, paradoxedEventId, sealedOutcomeId, 20, firstOutcomeId, 50, secondOutcomeId, 30);
         awaitFutureEventsIndexed(gameId, eraNumber, 1);
@@ -209,7 +209,7 @@ class ParadoxResolutionPlayerSubmissionIT {
         var secondOutcomeId = UUID.randomUUID();
         var players = List.of(UUID.randomUUID());
 
-        publisher.eraStarted(gameId, eraNumber, players);
+        publisher.startGame(gameId, players);
         publisher.threeOutcomeEventDrawn(
                 gameId, eraNumber, eventId, firstOutcomeId, 50, secondOutcomeId, 31, UUID.randomUUID(), 19);
         awaitFutureEventsIndexed(gameId, eraNumber, 1);
@@ -254,7 +254,7 @@ class ParadoxResolutionPlayerSubmissionIT {
         var eventId = UUID.randomUUID();
         var leaderOutcomeId = UUID.randomUUID();
 
-        publisher.eraStarted(gameId, eraNumber, List.of(UUID.randomUUID()));
+        publisher.startGame(gameId, List.of(UUID.randomUUID()));
         publisher.threeOutcomeEventDrawn(
                 gameId, eraNumber, eventId, UUID.randomUUID(), 33, UUID.randomUUID(), 33, leaderOutcomeId, 34);
         awaitFutureEventsIndexed(gameId, eraNumber, 1);

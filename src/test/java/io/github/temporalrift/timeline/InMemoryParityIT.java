@@ -89,11 +89,7 @@ class InMemoryParityIT {
                 outcomes.get(1));
         var passes = players.stream().map(player -> Map.of("playerId", player)).toList();
         var inbound = List.of(
-                GameEventRecords.envelope(
-                        gameId,
-                        "RoundActionModeSelected",
-                        UUID.randomUUID(),
-                        Map.of("gameId", gameId, "actionMode", "TWO_SLOT")),
+                GameEventRecords.gameStarted(gameId, players),
                 GameEventRecords.eraStarted(gameId, UUID.randomUUID(), 1, players),
                 GameEventRecords.threeOutcomeEventDrawn(
                         gameId,

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -49,6 +50,9 @@ class WrittenOutcomeRoutingIT {
         var o1 = UUID.randomUUID();
         var o2 = UUID.randomUUID();
         var o3 = UUID.randomUUID();
+        var prophet = UUID.randomUUID();
+        var eraser = UUID.randomUUID();
+        publisher.gameStarted(gameId, List.of(prophet, eraser));
         publisher.threeOutcomeEventDrawn(gameId, 1, eventId, o1, 50, o2, 30, o3, 20);
         await().atMost(Duration.ofSeconds(30))
                 .untilAsserted(() -> assertThat(jdbcTemplate.queryForObject(
@@ -58,9 +62,9 @@ class WrittenOutcomeRoutingIT {
                                 1))
                         .isEqualTo(1));
 
-        publisher.specialActionPlayed(gameId, 1, 1, eventId, "FORESIGHT", o3);
+        publisher.special(gameId, 1, 1, prophet, "FORESIGHT", eventId, o3);
         publisher.actionRoundClosed(gameId, 1, 1);
-        publisher.specialActionPlayed(gameId, 1, 2, eventId, "ANNIHILATE", o1);
+        publisher.special(gameId, 1, 2, eraser, "ANNIHILATE", eventId, o1);
         var roundTwoClosed = publisher.actionRoundClosed(gameId, 1, 2);
         publisher.publish(
                 gameId,

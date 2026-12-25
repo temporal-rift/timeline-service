@@ -61,10 +61,21 @@ deletes gameplay and publication records but retains partition ownership.
 
 ## Round recovery
 
-Recover missing actions before replaying a parked close. Preserve original
-envelope IDs. A restricted resolution request and public close may arrive in
-either order. Check that the handoff settles once and that the emitted result
-IDs match the era closure before advancing. Never synthesize missing evidence.
+Isolate the affected game. Restore compatible records in dependency order.
+Preserve each original game key, envelope ID, payload and source topic. A
+successful launch does not replay records parked after retries ran out.
+
+1. Restore `GameStarted` with the original seats and five-era rules. Confirm
+   the rules are pinned before replaying the era start.
+2. Redeliver the parked `EventsDrawn` for that era. Verify a single
+   `EraOpeningPublished` with the expected events in reveal order.
+3. Check each round in order. Either half of the handoff may have committed.
+   Redeliver the failed `ActionRoundClosed` on `game.events` or the failed
+   `RoundResolutionRequested` on restricted `game.round-resolution`. If both
+   were parked, restore both. Keep private plans off public topics and logs.
+4. Verify one `RoundResolutionSettled` per round. Retry any parked
+   `ResolutionStarted` and reconcile result IDs against the era closure
+   before resuming the game. Stop if original evidence is missing.
 
 ## Repairing rejected input
 
