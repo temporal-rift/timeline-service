@@ -20,7 +20,6 @@ import org.springframework.stereotype.Component;
 import io.github.temporalrift.timeline.application.command.ConnectionSettlement;
 import io.github.temporalrift.timeline.application.command.FulfillmentGuard;
 import io.github.temporalrift.timeline.application.port.in.SettleCascadeCarryForwardUseCase;
-import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.ParadoxCascaded;
 import io.github.temporalrift.timeline.domain.event.ParadoxDetected;
@@ -34,28 +33,21 @@ import io.github.temporalrift.timeline.domain.futureevent.DetectedParadox;
 import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
 import io.github.temporalrift.timeline.domain.futureevent.ParadoxDetector;
-import io.github.temporalrift.timeline.domain.futureevent.ParadoxType;
 import io.github.temporalrift.timeline.domain.futureevent.ProbabilityShift;
 import io.github.temporalrift.timeline.domain.futureevent.SimultaneousShift;
 import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 import io.github.temporalrift.timeline.domain.port.out.ExecutionEntropy;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
-import io.github.temporalrift.timeline.domain.port.out.ParadoxContestRulesPort;
-import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhase;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhase.PendingParadox;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhase.Submission;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhaseStatus;
-import io.github.temporalrift.timeline.domain.weaverchain.ChainStatus;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
 
 /**
  * Coordinates timer-expiry and all-submitted closes through {@link #tryClose}; the persisted phase status makes the
@@ -81,12 +73,7 @@ class ParadoxResolutionSagaImpl {
     private final TimelineEventPublisher publisher;
     private final ParadoxResolutionRulesPort rules;
     private final ProbabilityRulesPort probabilityRules;
-    private final WeaverChainSagaRepository chainSagas;
-    private final WeaverChainRepository chains;
-    private final WeaverChainSagaUseCase weaverChainSaga;
     private final SettleCascadeCarryForwardUseCase settleCascades;
-    private final ParadoxDetectionRulesPort paradoxRules;
-    private final ParadoxContestRulesPort contestRules;
     private final Clock clock;
     private final ExecutionEntropy entropy;
 
@@ -102,12 +89,7 @@ class ParadoxResolutionSagaImpl {
             TimelineEventPublisher publisher,
             ParadoxResolutionRulesPort rules,
             ProbabilityRulesPort probabilityRules,
-            WeaverChainSagaRepository chainSagas,
-            WeaverChainRepository chains,
-            WeaverChainSagaUseCase weaverChainSaga,
             SettleCascadeCarryForwardUseCase settleCascades,
-            ParadoxDetectionRulesPort paradoxRules,
-            ParadoxContestRulesPort contestRules,
             Clock clock,
             ExecutionEntropy entropy) {
         this.stateManager = stateManager;
@@ -118,12 +100,7 @@ class ParadoxResolutionSagaImpl {
         this.publisher = publisher;
         this.rules = rules;
         this.probabilityRules = probabilityRules;
-        this.chainSagas = chainSagas;
-        this.chains = chains;
-        this.weaverChainSaga = weaverChainSaga;
         this.settleCascades = settleCascades;
-        this.paradoxRules = paradoxRules;
-        this.contestRules = contestRules;
         this.clock = clock;
         this.entropy = entropy;
     }
@@ -231,10 +208,9 @@ class ParadoxResolutionSagaImpl {
         applySubmissions(phase);
         var resolversByEvent = resolversByEvent(phase);
 
-        var activeChains = loadActiveChains(phase.gameId());
         var terminalResolutions = new ArrayList<TerminalResolution>();
         for (var affectedEventId : distinctAffectedEventIds(phase)) {
-            closeEvent(phase, affectedEventId, resolversByEvent, activeChains, terminalResolutions);
+            closeEvent(phase, affectedEventId, resolversByEvent, terminalResolutions);
         }
 
         stateManager.complete(phase);
@@ -244,9 +220,7 @@ class ParadoxResolutionSagaImpl {
         allTerminalResolutions.sort(Comparator.comparingInt(TerminalResolution::revealIndex));
         settleCascades.settle(phase.gameId(), phase.eraNumber(), allTerminalResolutions);
         var result = new EraResolutionCompleted(phase.gameId(), phase.eraNumber(), allTerminalResolutions);
-        if (eraIndex.objectiveEras(phase.gameId()) > 0) {
-            result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents, handoffs);
-        }
+        result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents, handoffs);
         publisher.publish(TimelineEventEnvelope.create(
                 phase.gameId(),
                 ERA_AGGREGATE_TYPE,
@@ -270,15 +244,13 @@ class ParadoxResolutionSagaImpl {
                         .computeIfAbsent(submission.targetEventId(), _ -> new ArrayList<>())
                         .add(submission));
         submissions.forEach((id, inputs) -> applyShifts(phase, id, inputs));
-        if (eraIndex.objectiveEras(phase.gameId()) > 0) {
-            for (var id : distinctAffectedEventIds(phase)) {
-                if (!submissions.containsKey(id)) {
-                    var history = eraIndex.contributions(phase.gameId(), phase.eraNumber())
-                            .orElse(EraContributions.EMPTY);
-                    var compared = compareReaction(phase, id, history, List.of(), List.of());
-                    if (compared != history) {
-                        eraIndex.saveContributions(phase.gameId(), phase.eraNumber(), compared);
-                    }
+        for (var id : distinctAffectedEventIds(phase)) {
+            if (!submissions.containsKey(id)) {
+                var history = eraIndex.contributions(phase.gameId(), phase.eraNumber())
+                        .orElse(EraContributions.EMPTY);
+                var compared = compareReaction(phase, id, history, List.of(), List.of());
+                if (compared != history) {
+                    eraIndex.saveContributions(phase.gameId(), phase.eraNumber(), compared);
                 }
             }
         }
@@ -337,30 +309,26 @@ class ParadoxResolutionSagaImpl {
         var result = futureEvent.applySimultaneousShifts(
                 shifts, probabilityRules.probabilityFloor(), probabilityRules.probabilityCeiling());
         result.events().forEach(event -> futureEvents.append(eventId, event));
-        if (eraIndex.objectiveEras(phase.gameId()) > 0) {
-            var effects = new ArrayList<EraContributions.Effect>();
-            for (int i = 0; i < inputs.size(); i++) {
-                var input = inputs.get(i);
-                effects.add(EraContributions.Effect.of(
-                        input.playerId(),
-                        input.playerId(),
-                        EraContributions.Origin.ORDINARY,
-                        null,
-                        input.targetOutcomeId(),
-                        shifts.get(i),
-                        result.directGains().get(i)));
-            }
-            var trace = new EraContributions.Phase(eventId, 3, true, before, effects);
-            var history =
-                    eraIndex.contributions(phase.gameId(), phase.eraNumber()).orElse(EraContributions.EMPTY);
-            eraIndex.saveContributions(
-                    phase.gameId(),
-                    phase.eraNumber(),
-                    compareReaction(
-                            phase, eventId, history.append(List.of(), List.of(), List.of(trace)), effects, shifts));
-            new FulfillmentGuard(eraIndex, futureEvents, probabilityRules)
-                    .afterShifts(phase.gameId(), phase.eraNumber(), futureEvent, before);
+        var effects = new ArrayList<EraContributions.Effect>();
+        for (int i = 0; i < inputs.size(); i++) {
+            var input = inputs.get(i);
+            effects.add(EraContributions.Effect.of(
+                    input.playerId(),
+                    input.playerId(),
+                    EraContributions.Origin.ORDINARY,
+                    null,
+                    input.targetOutcomeId(),
+                    shifts.get(i),
+                    result.directGains().get(i)));
         }
+        var trace = new EraContributions.Phase(eventId, 3, true, before, effects);
+        var history = eraIndex.contributions(phase.gameId(), phase.eraNumber()).orElse(EraContributions.EMPTY);
+        eraIndex.saveContributions(
+                phase.gameId(),
+                phase.eraNumber(),
+                compareReaction(phase, eventId, history.append(List.of(), List.of(), List.of(trace)), effects, shifts));
+        new FulfillmentGuard(eraIndex, futureEvents, probabilityRules)
+                .afterShifts(phase.gameId(), phase.eraNumber(), futureEvent, before);
     }
 
     private int magnitudeFor(Submission submission) {
@@ -385,22 +353,10 @@ class ParadoxResolutionSagaImpl {
         return affectedEventIds;
     }
 
-    private List<WeaverChain> loadActiveChains(UUID gameId) {
-        var activeChains = new ArrayList<WeaverChain>();
-        for (var saga : chainSagas.findOpenByGame(gameId)) {
-            var chain = chains.findById(saga.chainId());
-            if (chain.status() == ChainStatus.ACTIVE && chain.gameId().equals(gameId)) {
-                activeChains.add(chain);
-            }
-        }
-        return List.copyOf(activeChains);
-    }
-
     private void closeEvent(
             ParadoxResolutionPhase phase,
             UUID affectedEventId,
             Map<UUID, List<UUID>> resolversByEvent,
-            List<WeaverChain> activeChains,
             List<TerminalResolution> terminalResolutions) {
         var eventPendingParadoxes = phase.pendingParadoxes().stream()
                 .filter(pending -> pending.affectedEventId().equals(affectedEventId))
@@ -408,7 +364,7 @@ class ParadoxResolutionSagaImpl {
         var revealIndex = eventPendingParadoxes.getFirst().revealIndex();
         var futureEvent = futureEvents.findById(affectedEventId);
 
-        var freshParadoxes = remainingFindings(phase, futureEvent, activeChains);
+        var freshParadoxes = remainingFindings(phase, futureEvent);
 
         var persistingIds = reconcileFindings(
                 phase,
@@ -425,14 +381,6 @@ class ParadoxResolutionSagaImpl {
                             EntropyPurpose.OUTCOME_RESOLUTION,
                             EntropyCoordinate.none().era(phase.eraNumber()).subject(affectedEventId)));
             futureEvents.append(affectedEventId, outcomeApplied);
-            if (eraIndex.objectiveEras(phase.gameId()) == 0) {
-                weaverChainSaga.resolvePendingLink(
-                        phase.gameId(),
-                        phase.eraNumber(),
-                        affectedEventId,
-                        outcomeApplied.winningOutcomeId(),
-                        futureEvent.annihilatedOutcomeIds());
-            }
             publisher.publish(TimelineEventEnvelope.create(
                     affectedEventId,
                     FUTURE_EVENT_AGGREGATE_TYPE,
@@ -459,11 +407,6 @@ class ParadoxResolutionSagaImpl {
                             futureEvent.outcomes(),
                             detonatedByPlayerIds(phase, affectedEventId)),
                     clock));
-            // After any chain-conflict break above, so a broken chain's link is not also expired.
-            if (eraIndex.objectiveEras(phase.gameId()) == 0) {
-                weaverChainSaga.expireWinnerlessPendingLink(phase.gameId(), phase.eraNumber(), affectedEventId);
-                eraIndex.add(affectedEventId, phase.gameId(), phase.eraNumber() + 1, revealIndex);
-            }
             terminalResolutions.add(new TerminalResolution(
                     affectedEventId, revealIndex, TerminalResolution.TerminalState.CASCADED, null));
         }
@@ -485,12 +428,6 @@ class ParadoxResolutionSagaImpl {
             if (matchingFresh.isPresent()) {
                 unmatchedFresh.remove(matchingFresh.get());
                 persistingIds.add(pending.paradoxId());
-                breakChainOnCascadeIfChainConflict(
-                        phase,
-                        affectedEventId,
-                        pending.type(),
-                        pending.affectedOutcomeIds().getFirst(),
-                        pending.paradoxId());
             } else {
                 publisher.publish(TimelineEventEnvelope.create(
                         affectedEventId,
@@ -516,12 +453,6 @@ class ParadoxResolutionSagaImpl {
                 persistingIds.add(paradoxId);
                 newFindings.add(new ParadoxDetected.Paradox(
                         paradoxId, fresh.type(), affectedEventId, fresh.affectedOutcomeIds(), fresh.description()));
-                breakChainOnCascadeIfChainConflict(
-                        phase,
-                        affectedEventId,
-                        fresh.type(),
-                        fresh.affectedOutcomeIds().getFirst(),
-                        paradoxId);
             }
             publisher.publish(TimelineEventEnvelope.create(
                     phase.gameId(),
@@ -534,50 +465,19 @@ class ParadoxResolutionSagaImpl {
         return List.copyOf(persistingIds);
     }
 
-    /** Breaks the weaver chain only for {@code CHAIN_CONFLICT} findings carried into the next era. */
-    private void breakChainOnCascadeIfChainConflict(
-            ParadoxResolutionPhase phase,
-            UUID affectedEventId,
-            ParadoxType type,
-            UUID affectedOutcomeId,
-            UUID paradoxId) {
-        if (type == ParadoxType.CHAIN_CONFLICT) {
-            weaverChainSaga.breakChainOnCascadedParadox(
-                    phase.gameId(), phase.eraNumber(), affectedEventId, affectedOutcomeId, paradoxId);
-        }
-    }
-
     /**
      * STABILIZE clears every finding without changing weights, so a remaining tie is settled by the ordinary weighted
      * draw; it has no effect on an event with no drawable weight left (see {@code IMPOSSIBLE_ERASURE}). While Detonate
      * contests Stabilize, the event clears only when its distinct stabilizers are at least its distinct detonators, so
      * the table decides the paradox instead of any single player vetoing the cascade.
      */
-    private List<DetectedParadox> remainingFindings(
-            ParadoxResolutionPhase phase, FutureEvent event, List<WeaverChain> chains) {
-        if (eraIndex.objectiveEras(phase.gameId()) == 0) {
-            return isStabilized(phase, event.id(), event)
-                    ? List.of()
-                    : ParadoxDetector.detect(event, chains, paradoxRules);
-        }
+    private static List<DetectedParadox> remainingFindings(ParadoxResolutionPhase phase, FutureEvent event) {
         var findings = ParadoxDetector.detect(event.outcomes(), event.collidedPairs());
         if (findings.isEmpty() || !event.hasDrawableWeight()) {
             return findings;
         }
         long support = distinctPlayers(phase, event.id(), STABILIZE);
         return support > 0 && support >= distinctPlayers(phase, event.id(), DETONATE) ? List.of() : findings;
-    }
-
-    private boolean isStabilized(ParadoxResolutionPhase phase, UUID affectedEventId, FutureEvent futureEvent) {
-        if (!futureEvent.hasDrawableWeight()) {
-            return false;
-        }
-        long stabilizers = distinctPlayers(phase, affectedEventId, STABILIZE);
-        if (stabilizers == 0) {
-            return false;
-        }
-        return !contestRules.detonateContestsStabilize()
-                || stabilizers >= distinctPlayers(phase, affectedEventId, DETONATE);
     }
 
     private static long distinctPlayers(ParadoxResolutionPhase phase, UUID affectedEventId, String cardType) {

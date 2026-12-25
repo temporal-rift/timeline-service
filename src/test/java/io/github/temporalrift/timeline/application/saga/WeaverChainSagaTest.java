@@ -97,17 +97,7 @@ class WeaverChainSagaTest {
     private TapestryProtection protection = TapestryProtection.CONFLICT_STANDS;
     private final TapestryRulesPort tapestry = () -> protection;
     private boolean chainConflict = true;
-    private final ParadoxDetectionRulesPort paradoxRules = new ParadoxDetectionRulesPort() {
-        @Override
-        public boolean fateContradiction() {
-            return true;
-        }
-
-        @Override
-        public boolean chainConflict() {
-            return chainConflict;
-        }
-    };
+    private final ParadoxDetectionRulesPort paradoxRules = () -> chainConflict;
 
     @Mock
     WeaverPublicationStore publications;
