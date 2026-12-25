@@ -8,7 +8,6 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -20,7 +19,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.random.RandomGenerator;
 
@@ -34,8 +32,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import io.github.temporalrift.timeline.application.port.in.SettleCascadeCarryForwardUseCase;
-import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
-import io.github.temporalrift.timeline.domain.event.ChainLinkThreaded;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.OutcomeApplied;
@@ -45,7 +41,6 @@ import io.github.temporalrift.timeline.domain.event.ParadoxDetected;
 import io.github.temporalrift.timeline.domain.event.ParadoxResolutionPhaseStarted;
 import io.github.temporalrift.timeline.domain.event.ParadoxResolved;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
-import io.github.temporalrift.timeline.domain.event.WeaverChainStarted;
 import io.github.temporalrift.timeline.domain.futureevent.CardGrade;
 import io.github.temporalrift.timeline.domain.futureevent.EraContributions;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
@@ -55,7 +50,6 @@ import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
-import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionPhaseRepository.CreateResult;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityRulesPort;
@@ -63,15 +57,10 @@ import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.StubExecutionEntropy;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhase;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhase.PendingParadox;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhase.Submission;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhaseStatus;
-import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaState;
-import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaStatus;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
 import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 @ExtendWith(MockitoExtension.class)
@@ -106,15 +95,6 @@ class ParadoxResolutionSagaImplTest {
     ProbabilityRulesPort probabilityRules;
 
     @Mock
-    WeaverChainSagaRepository chainSagas;
-
-    @Mock
-    WeaverChainRepository chains;
-
-    @Mock
-    WeaverChainSagaUseCase weaverChainSaga;
-
-    @Mock
     SettleCascadeCarryForwardUseCase settleCascades;
 
     @Mock
@@ -126,12 +106,15 @@ class ParadoxResolutionSagaImplTest {
 
     @BeforeEach
     void setUp() {
-        saga = sagaWithContest(true);
-        lenient().when(chainSagas.findOpenByGame(any())).thenReturn(List.of());
-    }
-
-    private ParadoxResolutionSagaImpl sagaWithContest(boolean detonateContestsStabilize) {
-        return new ParadoxResolutionSagaImpl(
+        lenient()
+                .when(handoffs.lock(any()))
+                .thenReturn(new RoundHandoffPort.Handoff(
+                        true, new RoundHandoffPort.FrozenRound(List.of(), java.util.Set.of()), true, false));
+        lenient()
+                .when(eraIndex.connections(any(), anyInt()))
+                .thenReturn(
+                        Optional.of(WeaverConnections.atOpening(WeaverConnections.Lineage.EMPTY, Map.of(), List.of())));
+        saga = new ParadoxResolutionSagaImpl(
                 stateManager,
                 futureEvents,
                 eraIndex,
@@ -140,22 +123,7 @@ class ParadoxResolutionSagaImplTest {
                 publisher,
                 rules,
                 probabilityRules,
-                chainSagas,
-                chains,
-                weaverChainSaga,
                 settleCascades,
-                new ParadoxDetectionRulesPort() {
-                    @Override
-                    public boolean fateContradiction() {
-                        return true;
-                    }
-
-                    @Override
-                    public boolean chainConflict() {
-                        return true;
-                    }
-                },
-                () -> detonateContestsStabilize,
                 clock,
                 StubExecutionEntropy.using(random));
     }
@@ -257,7 +225,7 @@ class ParadoxResolutionSagaImplTest {
     }
 
     @Test
-    void handleTimerExpiry_singlePendingParadoxUntouched_stillCascadesAndCarriesEventForward() {
+    void handleTimerExpiry_singlePendingParadoxUntouched_recordsCascadeWithoutSelectingCarry() {
         var sagaId = UUID.randomUUID();
         var paradoxId = UUID.randomUUID();
         var affectedEventId = UUID.randomUUID();
@@ -283,9 +251,8 @@ class ParadoxResolutionSagaImplTest {
         saga.handleTimerExpiry(sagaId);
 
         then(stateManager).should().complete(phase);
-        then(eraIndex).should().add(affectedEventId, GAME_ID, ERA_NUMBER + 1, 0);
-        then(weaverChainSaga).should().expireWinnerlessPendingLink(GAME_ID, ERA_NUMBER, affectedEventId);
-        then(weaverChainSaga).should(never()).breakChainOnCascadedParadox(any(), anyInt(), any(), any(), any());
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
+        then(eraIndex).should().complete(any());
 
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
         then(publisher).should(times(2)).publish(captor.capture());
@@ -305,108 +272,6 @@ class ParadoxResolutionSagaImplTest {
                         new TerminalResolution(affectedEventId, 0, TerminalResolution.TerminalState.CASCADED, null),
                         resolvedTerminalResolutions.getFirst());
         then(settleCascades).should().settle(GAME_ID, ERA_NUMBER, barrier.terminalResolutions());
-    }
-
-    @Test
-    void handleTimerExpiry_chainConflictPersists_cascadesInsteadOfResolvingAndBreaksChain() {
-        var sagaId = UUID.randomUUID();
-        var paradoxId = UUID.randomUUID();
-        var affectedEventId = UUID.randomUUID();
-        var pendingOutcomeId = UUID.randomUUID();
-        var futureEvent = cleanFutureEvent(affectedEventId, pendingOutcomeId, UUID.randomUUID());
-        futureEvent.annihilateOutcome(pendingOutcomeId, 0, 90);
-        var phase = ParadoxResolutionPhase.withKnownRoster(
-                sagaId,
-                GAME_ID,
-                ERA_NUMBER,
-                ParadoxResolutionPhaseStatus.WAITING,
-                List.of(new PendingParadox(
-                        paradoxId, ParadoxType.CHAIN_CONFLICT, List.of(pendingOutcomeId), affectedEventId, 0)),
-                List.of(),
-                List.of(),
-                List.of(),
-                clock.instant());
-
-        given(stateManager.findBySagaIdWithLock(sagaId)).willReturn(Optional.of(phase));
-        given(futureEvents.findById(affectedEventId)).willReturn(futureEvent);
-        givenActiveChainWithPendingLink(affectedEventId, pendingOutcomeId);
-
-        saga.handleTimerExpiry(sagaId);
-
-        then(stateManager).should().complete(phase);
-        then(eraIndex).should().add(affectedEventId, GAME_ID, ERA_NUMBER + 1, 0);
-        var chainOrder = inOrder(weaverChainSaga);
-        chainOrder
-                .verify(weaverChainSaga)
-                .breakChainOnCascadedParadox(GAME_ID, ERA_NUMBER, affectedEventId, pendingOutcomeId, paradoxId);
-        chainOrder.verify(weaverChainSaga).expireWinnerlessPendingLink(GAME_ID, ERA_NUMBER, affectedEventId);
-
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should(times(2)).publish(captor.capture());
-        var payloads = captor.getAllValues().stream()
-                .map(TimelineEventEnvelope::payload)
-                .toList();
-
-        var cascaded = (ParadoxCascaded) payloads.get(0);
-        assertThat(cascaded.paradoxIds()).containsExactly(paradoxId);
-        assertThat(cascaded.paradoxIds()).containsExactly(paradoxId);
-        assertThat(cascaded.affectedEventId()).isEqualTo(affectedEventId);
-
-        var barrier = (EraResolutionCompleted) payloads.get(1);
-        assertThat(barrier.terminalResolutions())
-                .containsExactly(
-                        new TerminalResolution(affectedEventId, 0, TerminalResolution.TerminalState.CASCADED, null));
-        assertThat(payloads).noneMatch(OutcomeApplied.class::isInstance);
-    }
-
-    @Test
-    void handleTimerExpiry_chainConflictStabilized_resolvesByDrawWithoutConfirmingOrBreaking() {
-        var sagaId = UUID.randomUUID();
-        var paradoxId = UUID.randomUUID();
-        var affectedEventId = UUID.randomUUID();
-        var pendingOutcomeId = UUID.randomUUID();
-        var futureEvent = cleanFutureEvent(affectedEventId, pendingOutcomeId, UUID.randomUUID());
-        futureEvent.annihilateOutcome(pendingOutcomeId, 0, 90);
-        var phase = ParadoxResolutionPhase.withKnownRoster(
-                sagaId,
-                GAME_ID,
-                ERA_NUMBER,
-                ParadoxResolutionPhaseStatus.WAITING,
-                List.of(new PendingParadox(
-                        paradoxId, ParadoxType.CHAIN_CONFLICT, List.of(pendingOutcomeId), affectedEventId, 0)),
-                List.of(),
-                List.of(),
-                List.of(new Submission(UUID.randomUUID(), "STABILIZE", null, affectedEventId, null)),
-                clock.instant());
-
-        given(stateManager.findBySagaIdWithLock(sagaId)).willReturn(Optional.of(phase));
-        given(futureEvents.findById(affectedEventId)).willReturn(futureEvent);
-        givenActiveChainWithPendingLink(affectedEventId, pendingOutcomeId);
-
-        saga.handleTimerExpiry(sagaId);
-
-        then(weaverChainSaga).should(never()).breakChainOnCascadedParadox(any(), anyInt(), any(), any(), any());
-        then(weaverChainSaga).should(never()).expireWinnerlessPendingLink(any(), anyInt(), any());
-
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should(times(3)).publish(captor.capture());
-        var payloads = captor.getAllValues().stream()
-                .map(TimelineEventEnvelope::payload)
-                .toList();
-        assertThat(payloads)
-                .anyMatch(ParadoxResolved.class::isInstance)
-                .anyMatch(OutcomeApplied.class::isInstance)
-                .anyMatch(EraResolutionCompleted.class::isInstance);
-        var applied = payloads.stream()
-                .filter(OutcomeApplied.class::isInstance)
-                .map(OutcomeApplied.class::cast)
-                .findFirst()
-                .orElseThrow();
-        assertThat(applied.winningOutcomeId()).isNotEqualTo(pendingOutcomeId);
-        then(weaverChainSaga)
-                .should()
-                .resolvePendingLink(
-                        GAME_ID, ERA_NUMBER, affectedEventId, applied.winningOutcomeId(), Set.of(pendingOutcomeId));
     }
 
     @Test
@@ -641,7 +506,7 @@ class ParadoxResolutionSagaImplTest {
         saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, pass);
 
         then(stateManager).should().complete(phase);
-        then(eraIndex).should().add(affectedEventId, GAME_ID, ERA_NUMBER + 1, 0);
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
         then(publisher).should(times(2)).publish(captor.capture());
         var cascaded = (ParadoxCascaded) captor.getAllValues().getFirst().payload();
@@ -849,7 +714,7 @@ class ParadoxResolutionSagaImplTest {
 
         saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, submission);
 
-        then(eraIndex).should().add(affectedEventId, GAME_ID, ERA_NUMBER + 1, 0);
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
 
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
         then(publisher).should(times(2)).publish(captor.capture());
@@ -976,7 +841,7 @@ class ParadoxResolutionSagaImplTest {
 
         saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, submission);
 
-        then(eraIndex).should().add(affectedEventId, GAME_ID, ERA_NUMBER + 1, 0);
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
         then(publisher).should(times(4)).publish(captor.capture());
         var payloads = captor.getAllValues().stream()
@@ -999,66 +864,40 @@ class ParadoxResolutionSagaImplTest {
     }
 
     @Test
-    void closeEvent_twoFindingsOnOneEvent_onlyTheClearedOneIsResolved() {
-        // A fresh finding is matched to an original one per finding, so clearing the dead heat must not also clear
-        // the chain conflict on the same event.
+    void closeEvent_changedDeadHeatResolvesOriginalAndCascadesNewFinding() {
+        var eventId = UUID.randomUUID();
+        var outcomes = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
+        var originalId = UUID.randomUUID();
         var sagaId = UUID.randomUUID();
-        var affectedEventId = UUID.randomUUID();
-        var annihilatedId = UUID.randomUUID();
-        var playerId = UUID.randomUUID();
-        var deadHeatParadoxId = UUID.randomUUID();
-        var chainParadoxId = UUID.randomUUID();
-        var secondOutcomeId = UUID.randomUUID();
-        var thirdOutcomeId = UUID.randomUUID();
-        var futureEvent = deadHeatFutureEvent(
-                affectedEventId, List.of(annihilatedId, secondOutcomeId, thirdOutcomeId), 0, 50, 50, true);
-        var submission = new Submission(playerId, "SUPPRESS", CardGrade.II, affectedEventId, secondOutcomeId);
         var phase = ParadoxResolutionPhase.withKnownRoster(
                 sagaId,
                 GAME_ID,
                 ERA_NUMBER,
                 ParadoxResolutionPhaseStatus.WAITING,
-                List.of(
-                        new PendingParadox(
-                                deadHeatParadoxId,
-                                ParadoxType.DEAD_HEAT,
-                                List.of(secondOutcomeId, thirdOutcomeId),
-                                affectedEventId,
-                                0),
-                        new PendingParadox(
-                                chainParadoxId,
-                                ParadoxType.CHAIN_CONFLICT,
-                                List.of(annihilatedId),
-                                affectedEventId,
-                                0)),
+                List.of(new PendingParadox(originalId, ParadoxType.DEAD_HEAT, outcomes.subList(0, 2), eventId, 0)),
                 List.of(),
                 List.of(),
-                List.of(submission),
+                List.of(),
                 clock.instant());
+        given(stateManager.findBySagaIdWithLock(sagaId)).willReturn(Optional.of(phase));
+        given(futureEvents.findById(eventId)).willReturn(deadHeatFutureEvent(eventId, outcomes, 20, 40, 40, false));
 
-        given(stateManager.markSubmitted(GAME_ID, ERA_NUMBER, submission)).willReturn(Optional.of(phase));
-        given(futureEvents.findById(affectedEventId)).willReturn(futureEvent);
-        givenActiveChainWithPendingLink(affectedEventId, annihilatedId);
-        given(probabilityRules.suppressShift(CardGrade.II)).willReturn(-10);
-        given(probabilityRules.probabilityFloor()).willReturn(0);
-        given(probabilityRules.probabilityCeiling()).willReturn(90);
-
-        saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, submission);
+        saga.handleTimerExpiry(sagaId);
 
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should(times(3)).publish(captor.capture());
+        then(publisher).should(times(4)).publish(captor.capture());
         var payloads = captor.getAllValues().stream()
                 .map(TimelineEventEnvelope::payload)
                 .toList();
-
         assertThat(payloads)
                 .filteredOn(ParadoxResolved.class::isInstance)
-                .extracting(p -> ((ParadoxResolved) p).paradoxId())
-                .containsExactly(deadHeatParadoxId);
+                .extracting(item -> ((ParadoxResolved) item).paradoxId())
+                .containsExactly(originalId);
         assertThat(payloads)
                 .filteredOn(ParadoxCascaded.class::isInstance)
-                .flatExtracting(p -> ((ParadoxCascaded) p).paradoxIds())
-                .containsExactly(chainParadoxId);
+                .flatExtracting(item -> ((ParadoxCascaded) item).paradoxIds())
+                .hasSize(1)
+                .doesNotContain(originalId);
     }
 
     @Test
@@ -1151,9 +990,6 @@ class ParadoxResolutionSagaImplTest {
         assertThat(barrier.terminalResolutions())
                 .containsExactly(new TerminalResolution(
                         affectedEventId, 0, TerminalResolution.TerminalState.OUTCOME_APPLIED, expectedWinnerId));
-        then(weaverChainSaga)
-                .should()
-                .resolvePendingLink(GAME_ID, ERA_NUMBER, affectedEventId, expectedWinnerId, Set.of());
         then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
     }
 
@@ -1248,48 +1084,7 @@ class ParadoxResolutionSagaImplTest {
                                 TerminalResolution.TerminalState.OUTCOME_APPLIED,
                                 stabilizedOutcomeIds.get(2)),
                         new TerminalResolution(untouchedEventId, 1, TerminalResolution.TerminalState.CASCADED, null));
-        then(eraIndex).should().add(untouchedEventId, GAME_ID, ERA_NUMBER + 1, 1);
-        then(eraIndex).should(never()).add(eq(stabilizedEventId), any(), anyInt(), anyInt());
-    }
-
-    @Test
-    void handlePlayerSubmitted_stabilizeLeavesDeadHeatOnPendingChainLink_drawnWinnerConfirmsLink() {
-        var sagaId = UUID.randomUUID();
-        var paradoxId = UUID.randomUUID();
-        var affectedEventId = UUID.randomUUID();
-        var outcomeIds = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
-        var pendingOutcomeId = outcomeIds.get(1);
-        var futureEvent = deadHeatFutureEvent(affectedEventId, outcomeIds, 24, 38, 38, false);
-        var submission = new Submission(UUID.randomUUID(), "STABILIZE", CardGrade.I, affectedEventId, null);
-        var phase = ParadoxResolutionPhase.withKnownRoster(
-                sagaId,
-                GAME_ID,
-                ERA_NUMBER,
-                ParadoxResolutionPhaseStatus.WAITING,
-                List.of(new PendingParadox(
-                        paradoxId,
-                        ParadoxType.DEAD_HEAT,
-                        List.of(pendingOutcomeId, outcomeIds.get(2)),
-                        affectedEventId,
-                        0)),
-                List.of(),
-                List.of(),
-                List.of(submission),
-                clock.instant());
-
-        given(stateManager.markSubmitted(GAME_ID, ERA_NUMBER, submission)).willReturn(Optional.of(phase));
-        given(futureEvents.findById(affectedEventId)).willReturn(futureEvent);
-        givenActiveChainWithPendingLink(affectedEventId, pendingOutcomeId);
-        given(random.nextInt(anyInt())).willReturn(30);
-
-        saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, submission);
-
-        then(weaverChainSaga)
-                .should()
-                .resolvePendingLink(GAME_ID, ERA_NUMBER, affectedEventId, pendingOutcomeId, Set.of());
-        then(weaverChainSaga).should(never()).breakChainOnCascadedParadox(any(), anyInt(), any(), any(), any());
-        assertThat(((OutcomeApplied) publishedPayloads(3).get(1)).winningOutcomeId())
-                .isEqualTo(pendingOutcomeId);
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
     }
 
     @Test
@@ -1385,7 +1180,7 @@ class ParadoxResolutionSagaImplTest {
 
         saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, submission);
 
-        then(eraIndex).should().add(affectedEventId, GAME_ID, ERA_NUMBER + 1, 0);
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
         var payloads = publishedPayloads(2);
         assertThat(((ParadoxCascaded) payloads.get(0)).paradoxIds()).containsExactly(paradoxId);
         assertThat(payloads).noneMatch(ParadoxResolved.class::isInstance).noneMatch(OutcomeApplied.class::isInstance);
@@ -1427,7 +1222,7 @@ class ParadoxResolutionSagaImplTest {
         saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, submission);
 
         then(stateManager).should().complete(phase);
-        then(eraIndex).should().add(affectedEventId, GAME_ID, ERA_NUMBER + 1, 0);
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
 
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
         then(publisher).should(times(2)).publish(captor.capture());
@@ -1470,7 +1265,7 @@ class ParadoxResolutionSagaImplTest {
 
         saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, submission);
 
-        then(eraIndex).should().add(affectedEventId, GAME_ID, ERA_NUMBER + 1, 0);
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
         then(publisher).should(times(2)).publish(captor.capture());
         var cascaded = (ParadoxCascaded) captor.getAllValues().get(0).payload();
@@ -1580,13 +1375,6 @@ class ParadoxResolutionSagaImplTest {
     }
 
     private ParadoxResolutionPhase objectiveDeadHeat(UUID id, List<UUID> outcomes, List<Submission> submissions) {
-        given(eraIndex.objectiveEras(GAME_ID)).willReturn(5);
-        given(handoffs.lock(any()))
-                .willReturn(new RoundHandoffPort.Handoff(
-                        true, new RoundHandoffPort.FrozenRound(List.of(), java.util.Set.of()), true, false));
-        given(eraIndex.connections(GAME_ID, ERA_NUMBER))
-                .willReturn(
-                        Optional.of(WeaverConnections.atOpening(WeaverConnections.Lineage.EMPTY, Map.of(), List.of())));
         return ParadoxResolutionPhase.withKnownRoster(
                 UUID.randomUUID(),
                 GAME_ID,
@@ -1640,7 +1428,7 @@ class ParadoxResolutionSagaImplTest {
 
     @Test
     void handlePlayerSubmitted_stabilizeOutnumberedByDetonate_cascades() {
-        var publications = closeWithOneStabilizeAndTwoDetonates(saga);
+        var publications = closeWithOneStabilizeAndTwoDetonates();
 
         assertThat(publications).noneMatch(ParadoxResolved.class::isInstance);
         assertThat(publications)
@@ -1648,18 +1436,8 @@ class ParadoxResolutionSagaImplTest {
                 .singleElement()
                 .satisfies(cascaded -> assertThat(((ParadoxCascaded) cascaded).detonatedByPlayerIds())
                         .containsExactlyInAnyOrder(FIRST_DETONATOR, SECOND_DETONATOR));
-        then(eraIndex).should().add(CONTESTED_EVENT, GAME_ID, ERA_NUMBER + 1, 0);
-        assertThat(terminalStates(publications)).containsExactly(TerminalResolution.TerminalState.CASCADED);
-    }
-
-    @Test
-    void handlePlayerSubmitted_contestOff_singleStabilizeStillClears() {
-        var publications = closeWithOneStabilizeAndTwoDetonates(sagaWithContest(false));
-
-        assertThat(publications).noneMatch(ParadoxCascaded.class::isInstance);
-        assertThat(publications.getFirst()).isInstanceOf(ParadoxResolved.class);
         then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
-        assertThat(terminalStates(publications)).containsExactly(TerminalResolution.TerminalState.OUTCOME_APPLIED);
+        assertThat(terminalStates(publications)).containsExactly(TerminalResolution.TerminalState.CASCADED);
     }
 
     private static final UUID CONTESTED_EVENT = UUID.randomUUID();
@@ -1675,7 +1453,7 @@ class ParadoxResolutionSagaImplTest {
                 .toList();
     }
 
-    private List<Object> closeWithOneStabilizeAndTwoDetonates(ParadoxResolutionSagaImpl underTest) {
+    private List<Object> closeWithOneStabilizeAndTwoDetonates() {
         var paradoxId = UUID.randomUUID();
         var affectedEventId = CONTESTED_EVENT;
         var outcomeIds = List.of(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID());
@@ -1697,7 +1475,7 @@ class ParadoxResolutionSagaImplTest {
         given(stateManager.markSubmitted(GAME_ID, ERA_NUMBER, secondDetonate)).willReturn(Optional.of(phase));
         given(futureEvents.findById(affectedEventId)).willReturn(futureEvent);
 
-        underTest.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, secondDetonate);
+        saga.handlePlayerSubmitted(GAME_ID, ERA_NUMBER, secondDetonate);
 
         var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
         then(publisher).should(atLeastOnce()).publish(captor.capture());
@@ -1743,33 +1521,5 @@ class ParadoxResolutionSagaImplTest {
                                 new Outcome(firstOutcomeId, "first", 50, false, true),
                                 new Outcome(secondOutcomeId, "second", 30, false, true),
                                 new Outcome(thirdOutcomeId, "third", 20, false, true)))));
-    }
-
-    /** Three distinct non-tied outcomes — triggers no paradox on its own, only via chain state. */
-    private static FutureEvent cleanFutureEvent(UUID eventId, UUID firstOutcomeId, UUID secondOutcomeId) {
-        return FutureEvent.replay(
-                eventId,
-                List.of(new FutureEventDrafted(
-                        eventId,
-                        List.of(
-                                new Outcome(firstOutcomeId, "first", 40),
-                                new Outcome(secondOutcomeId, "second", 35),
-                                new Outcome(UUID.randomUUID(), "third", 25)))));
-    }
-
-    private void givenActiveChainWithPendingLink(UUID eventId, UUID pendingOutcomeId) {
-        var chainId = UUID.randomUUID();
-        given(chainSagas.findOpenByGame(GAME_ID))
-                .willReturn(List.of(new WeaverChainSagaState(
-                        chainId, GAME_ID, UUID.randomUUID(), WeaverChainSagaStatus.OPEN, false, null, null, null)));
-        given(chains.findById(chainId)).willReturn(chainWithPendingLink(chainId, eventId, pendingOutcomeId));
-    }
-
-    private static WeaverChain chainWithPendingLink(UUID chainId, UUID eventId, UUID outcomeId) {
-        return WeaverChain.replay(
-                chainId,
-                List.of(
-                        new WeaverChainStarted(chainId, UUID.randomUUID(), GAME_ID),
-                        new ChainLinkThreaded(chainId, eventId, outcomeId, ERA_NUMBER)));
     }
 }

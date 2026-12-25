@@ -14,7 +14,6 @@ import io.github.temporalrift.timeline.domain.port.out.ExecutionRules;
 import io.github.temporalrift.timeline.domain.port.out.ExecutionRulesValidator;
 import io.github.temporalrift.timeline.domain.port.out.FactionBetWindowRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ForesightRulesPort;
-import io.github.temporalrift.timeline.domain.port.out.ParadoxContestRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ParadoxResolutionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.ProbabilityBandRulesPort;
@@ -140,14 +139,6 @@ class TimelineExecutionRulesConfiguration {
             ExecutionRules active, ParadoxRulesProperties deployment, Validator validator) {
         return ExecutionRulesBinding.servedFrom(
                 ParadoxDetectionRulesPort.class, active, paradoxSwitchesBinding(validator), deployment);
-    }
-
-    @Bean
-    @Primary
-    ParadoxContestRulesPort executionParadoxContestRules(
-            ExecutionRules active, ParadoxRulesProperties deployment, Validator validator) {
-        return ExecutionRulesBinding.servedFrom(
-                ParadoxContestRulesPort.class, active, paradoxSwitchesBinding(validator), deployment);
     }
 
     @Bean

@@ -4,14 +4,12 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
 
 import io.github.temporalrift.timeline.application.port.in.OpenParadoxResolutionPhaseUseCase;
 import io.github.temporalrift.timeline.application.port.in.ResolveEraUseCase;
 import io.github.temporalrift.timeline.application.port.in.SettleCascadeCarryForwardUseCase;
-import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.OutcomeApplied;
 import io.github.temporalrift.timeline.domain.event.ParadoxDetected;
@@ -26,15 +24,10 @@ import io.github.temporalrift.timeline.domain.port.out.ExecutionEntropy;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
-import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhase.PendingParadox;
-import io.github.temporalrift.timeline.domain.weaverchain.ChainStatus;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
 
 /**
  * Resolves every {@code FutureEvent} drawn for an era: the winning outcome is drawn at random, weighted by each
@@ -59,10 +52,6 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
     private final SettleCascadeCarryForwardUseCase settleCascades;
     private final TimelineEventPublisher publisher;
     private final OpenParadoxResolutionPhaseUseCase openParadoxResolutionPhase;
-    private final WeaverChainSagaRepository chainSagas;
-    private final WeaverChainRepository chains;
-    private final WeaverChainSagaUseCase weaverChainSaga;
-    private final ParadoxDetectionRulesPort paradoxRules;
     private final Clock clock;
     private final ExecutionEntropy entropy;
 
@@ -76,10 +65,6 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
             SettleCascadeCarryForwardUseCase settleCascades,
             TimelineEventPublisher publisher,
             OpenParadoxResolutionPhaseUseCase openParadoxResolutionPhase,
-            WeaverChainSagaRepository chainSagas,
-            WeaverChainRepository chains,
-            WeaverChainSagaUseCase weaverChainSaga,
-            ParadoxDetectionRulesPort paradoxRules,
             Clock clock,
             ExecutionEntropy entropy) {
         this.eraIndex = eraIndex;
@@ -88,52 +73,23 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
         this.settleCascades = settleCascades;
         this.publisher = publisher;
         this.openParadoxResolutionPhase = openParadoxResolutionPhase;
-        this.chainSagas = chainSagas;
-        this.chains = chains;
-        this.weaverChainSaga = weaverChainSaga;
-        this.paradoxRules = paradoxRules;
         this.clock = clock;
         this.entropy = entropy;
     }
 
     @Override
     public void resolve(UUID gameId, int eraNumber) {
-        if (eraIndex.objectiveEras(gameId) > 0
-                && eraIndex.settlement(gameId, eraNumber).isPresent()) {
+        if (eraIndex.settlement(gameId, eraNumber).isPresent()) {
             return;
         }
         var indexedEventIds = eraIndex.findByGameIdAndEraNumber(gameId, eraNumber);
-        // A stalled event already carried into eraNumber + 1 by a prior call was already reported in that
-        // call's EraResolutionCompleted — re-checking here keeps this idempotent without a one-way "resolved"
-        // flag for STALLED the way OUTCOME_APPLIED has FutureEvent.resolved().
-        var alreadyCarriedForward = eraIndex.findByGameIdAndEraNumber(gameId, eraNumber + 1).stream()
-                .map(IndexedEventId::eventId)
-                .collect(Collectors.toSet());
-
         var accumulator = new ResolutionAccumulator();
-        var activeChains = loadActiveChains(gameId);
         for (var indexedEventId : indexedEventIds) {
-            // Already carried into eraNumber + 1 and reported as STALLED by a prior call for this era.
-            // addStalled clears stalled() as part of carrying an event forward, so a redelivered call
-            // reaching this event again would otherwise fall through to resolving it a second time.
-            if (!alreadyCarriedForward.contains(indexedEventId.eventId())) {
-                var futureEvent = futureEvents.findById(indexedEventId.eventId());
-                resolveEvent(gameId, eraNumber, indexedEventId, futureEvent, activeChains, accumulator);
-            }
+            var futureEvent = futureEvents.findById(indexedEventId.eventId());
+            resolveEvent(gameId, eraNumber, indexedEventId, futureEvent, accumulator);
         }
         settleCascades.settle(gameId, eraNumber, accumulator.terminalResolutions());
         publishResolution(gameId, eraNumber, accumulator);
-    }
-
-    private List<WeaverChain> loadActiveChains(UUID gameId) {
-        var activeChains = new ArrayList<WeaverChain>();
-        for (var saga : chainSagas.findOpenByGame(gameId)) {
-            var chain = chains.findById(saga.chainId());
-            if (chain.status() == ChainStatus.ACTIVE && chain.gameId().equals(gameId)) {
-                activeChains.add(chain);
-            }
-        }
-        return List.copyOf(activeChains);
     }
 
     private void resolveEvent(
@@ -141,32 +97,18 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
             int eraNumber,
             IndexedEventId indexedEventId,
             FutureEvent futureEvent,
-            List<WeaverChain> activeChains,
             ResolutionAccumulator accumulator) {
         if (futureEvent.resolved()) {
             // already resolved in a prior call for this era — nothing to do
             return;
         }
         if (futureEvent.stalled()) {
-            if (eraIndex.objectiveEras(gameId) == 0) {
-                weaverChainSaga.expireWinnerlessPendingLink(gameId, eraNumber, futureEvent.id());
-            }
-            addStalled(gameId, eraNumber, indexedEventId, futureEvent, accumulator.terminalResolutions());
+            addStalled(indexedEventId, futureEvent, accumulator.terminalResolutions());
             return;
         }
-        var detected = eraIndex.objectiveEras(gameId) > 0
-                ? ParadoxDetector.detect(futureEvent.outcomes(), futureEvent.collidedPairs())
-                : ParadoxDetector.detect(futureEvent, activeChains, paradoxRules);
+        var detected = ParadoxDetector.detect(futureEvent.outcomes(), futureEvent.collidedPairs());
         if (detected.isEmpty()) {
             var outcomeApplied = resolveOne(futureEvent, gameId, eraNumber);
-            if (eraIndex.objectiveEras(gameId) == 0) {
-                weaverChainSaga.resolvePendingLink(
-                        gameId,
-                        eraNumber,
-                        futureEvent.id(),
-                        outcomeApplied.winningOutcomeId(),
-                        futureEvent.annihilatedOutcomeIds());
-            }
             accumulator.resolutions().add(outcomeApplied);
             accumulator
                     .terminalResolutions()
@@ -252,9 +194,7 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
         if (accumulator.pendingParadoxes().isEmpty()
                 && !accumulator.terminalResolutions().isEmpty()) {
             var result = new EraResolutionCompleted(gameId, eraNumber, accumulator.terminalResolutions());
-            if (eraIndex.objectiveEras(gameId) > 0) {
-                result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents, handoffs);
-            }
+            result = new ConnectionSettlement(eraIndex, publisher, clock).complete(result, futureEvents, handoffs);
             publisher.publish(TimelineEventEnvelope.create(
                     gameId, ERA_AGGREGATE_TYPE, gameId, TimelineEventEnvelope.SCHEMA_VERSION_V1, result, clock));
         }
@@ -296,14 +236,7 @@ class ResolveEraCommandHandler implements ResolveEraUseCase {
     }
 
     private void addStalled(
-            UUID gameId,
-            int eraNumber,
-            IndexedEventId indexedEventId,
-            FutureEvent futureEvent,
-            List<TerminalResolution> newTerminalResolutions) {
-        if (eraIndex.objectiveEras(gameId) == 0) {
-            eraIndex.add(futureEvent.id(), gameId, eraNumber + 1, indexedEventId.revealIndex());
-        }
+            IndexedEventId indexedEventId, FutureEvent futureEvent, List<TerminalResolution> newTerminalResolutions) {
         // The one-era delay is now spent: clear the flag so the carried event resolves normally next era
         // unless a fresh STALL is played on it there — otherwise it would carry forward indefinitely.
         futureEvents.append(futureEvent.id(), futureEvent.clearStalled());

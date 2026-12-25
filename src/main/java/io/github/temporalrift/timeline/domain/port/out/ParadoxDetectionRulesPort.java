@@ -1,11 +1,7 @@
 package io.github.temporalrift.timeline.domain.port.out;
 
-/** Configured switches of paradox detection. */
+/** Policy for an erased pending link in the chain saga. */
 public interface ParadoxDetectionRulesPort {
 
-    /** Whether an annihilated written outcome raises {@code FATE_CONTRADICTION}; on by default. */
-    boolean fateContradiction();
-
-    /** Whether an erased pending chain link raises {@code CHAIN_CONFLICT}; on by default. */
     boolean chainConflict();
 }

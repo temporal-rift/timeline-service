@@ -1,6 +1,7 @@
 package io.github.temporalrift.timeline.application.command;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -8,53 +9,47 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.random.RandomGenerator;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import io.github.temporalrift.timeline.application.port.in.OpenParadoxResolutionPhaseUseCase;
 import io.github.temporalrift.timeline.application.port.in.SettleCascadeCarryForwardUseCase;
-import io.github.temporalrift.timeline.application.port.in.WeaverChainSagaUseCase;
-import io.github.temporalrift.timeline.domain.event.ChainLinkThreaded;
 import io.github.temporalrift.timeline.domain.event.EraResolutionCompleted;
 import io.github.temporalrift.timeline.domain.event.FutureEventDrafted;
 import io.github.temporalrift.timeline.domain.event.OutcomeApplied;
 import io.github.temporalrift.timeline.domain.event.ParadoxDetected;
 import io.github.temporalrift.timeline.domain.event.ProbabilityStateCalculated;
 import io.github.temporalrift.timeline.domain.event.TerminalResolution;
-import io.github.temporalrift.timeline.domain.event.WeaverChainStarted;
 import io.github.temporalrift.timeline.domain.futureevent.FutureEvent;
 import io.github.temporalrift.timeline.domain.futureevent.Outcome;
 import io.github.temporalrift.timeline.domain.futureevent.ParadoxType;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventRepository;
-import io.github.temporalrift.timeline.domain.port.out.ParadoxDetectionRulesPort;
 import io.github.temporalrift.timeline.domain.port.out.RoundHandoffPort;
 import io.github.temporalrift.timeline.domain.port.out.StubExecutionEntropy;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventEnvelope;
 import io.github.temporalrift.timeline.domain.port.out.TimelineEventPublisher;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainRepository;
-import io.github.temporalrift.timeline.domain.port.out.WeaverChainSagaRepository;
 import io.github.temporalrift.timeline.domain.saga.ParadoxResolutionPhase.PendingParadox;
-import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaState;
-import io.github.temporalrift.timeline.domain.saga.WeaverChainSagaStatus;
-import io.github.temporalrift.timeline.domain.weaverchain.WeaverChain;
+import io.github.temporalrift.timeline.domain.weaverchain.WeaverConnections;
 
 @ExtendWith(MockitoExtension.class)
 class ResolveEraCommandHandlerTest {
@@ -81,15 +76,6 @@ class ResolveEraCommandHandlerTest {
     OpenParadoxResolutionPhaseUseCase openParadoxResolutionPhase;
 
     @Mock
-    WeaverChainSagaRepository chainSagas;
-
-    @Mock
-    WeaverChainRepository chains;
-
-    @Mock
-    WeaverChainSagaUseCase weaverChainSaga;
-
-    @Mock
     RandomGenerator random;
 
     private final Clock clock = Clock.fixed(Instant.parse("2026-07-31T00:00:00Z"), ZoneOffset.UTC);
@@ -105,23 +91,16 @@ class ResolveEraCommandHandlerTest {
                 settleCascades,
                 publisher,
                 openParadoxResolutionPhase,
-                chainSagas,
-                chains,
-                weaverChainSaga,
-                new ParadoxDetectionRulesPort() {
-                    @Override
-                    public boolean fateContradiction() {
-                        return true;
-                    }
-
-                    @Override
-                    public boolean chainConflict() {
-                        return true;
-                    }
-                },
                 clock,
                 StubExecutionEntropy.using(random));
-        given(chainSagas.findOpenByGame(any())).willReturn(List.of());
+        lenient()
+                .when(handoffs.lock(any()))
+                .thenReturn(new RoundHandoffPort.Handoff(
+                        true, new RoundHandoffPort.FrozenRound(List.of(), java.util.Set.of()), true, false));
+        lenient()
+                .when(eraIndex.connections(any(), anyInt()))
+                .thenReturn(
+                        Optional.of(WeaverConnections.atOpening(WeaverConnections.Lineage.EMPTY, Map.of(), List.of())));
     }
 
     @Test
@@ -239,8 +218,8 @@ class ResolveEraCommandHandlerTest {
         var eraResolutionCompleted = (EraResolutionCompleted) captor.getValue().payload();
         assertThat(eraResolutionCompleted.terminalResolutions())
                 .containsExactly(new TerminalResolution(eventId, 0, TerminalResolution.TerminalState.STALLED, null));
-        then(eraIndex).should().add(eventId, GAME_ID, ERA_NUMBER + 1, 0);
-        then(weaverChainSaga).should().expireWinnerlessPendingLink(GAME_ID, ERA_NUMBER, eventId);
+        then(eraIndex).should(never()).add(any(), any(), anyInt(), anyInt());
+        then(eraIndex).should().complete(any());
     }
 
     @Test
@@ -320,52 +299,45 @@ class ResolveEraCommandHandlerTest {
     }
 
     @Test
-    void resolve_stalledEventAlreadyCarriedForward_doesNotRepublish() {
-        var eventId = UUID.randomUUID();
-
-        given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER))
-                .willReturn(List.of(new IndexedEventId(eventId, 0)));
-        given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER + 1))
-                .willReturn(List.of(new IndexedEventId(eventId, 0)));
+    void resolve_recordedSettlementSkipsResolutionAndPublication() {
+        var result = new EraResolutionCompleted(
+                GAME_ID,
+                ERA_NUMBER,
+                List.of(new TerminalResolution(UUID.randomUUID(), 0, TerminalResolution.TerminalState.STALLED, null)));
+        given(eraIndex.settlement(GAME_ID, ERA_NUMBER)).willReturn(Optional.of(result));
 
         handler.resolve(GAME_ID, ERA_NUMBER);
 
-        // Already known to be carried forward — resolving it again would be wasted work.
-        then(futureEvents).should(never()).findById(eventId);
-        then(publisher).should(never()).publish(any());
-        then(eraIndex).should(never()).add(any(), any(), ArgumentMatchers.eq(ERA_NUMBER + 1), anyInt());
-        then(weaverChainSaga).should(never()).expireWinnerlessPendingLink(any(), anyInt(), any());
+        then(eraIndex).should(never()).findByGameIdAndEraNumber(any(), anyInt());
+        then(futureEvents).shouldHaveNoInteractions();
+        then(publisher).shouldHaveNoInteractions();
     }
 
     @Test
     void resolve_calledTwiceForSameEra_secondCallDoesNotResolveTheCarriedEvent() {
-        // Regression: addStalled clears stalled() as part of carrying the event forward, so by the second
-        // call futureEvent.stalled() is already false. Without an alreadyCarriedForward guard ahead of the
-        // resolved()/stalled() checks, the second call would fall through to the else branch and resolve
-        // the event in eraNumber — cancelling the one-era delay and double-reporting it.
         var eventId = UUID.randomUUID();
         var outcomeId = UUID.randomUUID();
         var futureEvent = stalledFutureEvent(eventId, outcomeId);
-        var carriedForwardIndex = new ArrayList<IndexedEventId>();
 
         given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER))
                 .willReturn(List.of(new IndexedEventId(eventId, 0)));
-        given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER + 1))
-                .willAnswer(inv -> List.copyOf(carriedForwardIndex));
         given(futureEvents.findById(eventId)).willReturn(futureEvent);
+        var saved = new AtomicReference<EraResolutionCompleted>();
+        given(eraIndex.settlement(GAME_ID, ERA_NUMBER)).willAnswer(inv -> Optional.ofNullable(saved.get()));
         willAnswer(inv -> {
-                    carriedForwardIndex.add(new IndexedEventId(eventId, 0));
+                    saved.set(inv.getArgument(0));
                     return null;
                 })
                 .given(eraIndex)
-                .add(eventId, GAME_ID, ERA_NUMBER + 1, 0);
+                .complete(any());
 
         handler.resolve(GAME_ID, ERA_NUMBER);
         handler.resolve(GAME_ID, ERA_NUMBER);
 
         assertThat(futureEvent.resolved()).isFalse();
         then(publisher).should(times(1)).publish(any());
-        then(weaverChainSaga).should(times(1)).expireWinnerlessPendingLink(GAME_ID, ERA_NUMBER, eventId);
+        then(eraIndex).should().complete(any());
+        then(eraIndex).should(never()).findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER + 1);
     }
 
     @Test
@@ -615,76 +587,18 @@ class ResolveEraCommandHandlerTest {
     }
 
     @Test
-    void resolve_annihilatedPendingLink_publishesChainConflictParadox() {
+    void resolve_missingSettledRoundPreventsCompletion() {
         var eventId = UUID.randomUUID();
-        var pendingOutcomeId = UUID.randomUUID();
-        // Annihilating the pending outcome leaves eligible weight, so it trips only CHAIN_CONFLICT.
-        var futureEvent = FutureEvent.replay(
-                eventId,
-                List.of(new FutureEventDrafted(
-                        eventId,
-                        List.of(
-                                new Outcome(pendingOutcomeId, "pending", 30),
-                                new Outcome(UUID.randomUUID(), "second", 45),
-                                new Outcome(UUID.randomUUID(), "third", 25)))));
-        futureEvent.annihilateOutcome(pendingOutcomeId, 0, 90);
-
         given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER))
                 .willReturn(List.of(new IndexedEventId(eventId, 0)));
-        given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        givenActiveChainWithPendingLink(eventId, pendingOutcomeId);
-        givenOpenEchoesBackItsPendingParadoxes();
+        given(futureEvents.findById(eventId)).willReturn(stalledFutureEvent(eventId, UUID.randomUUID()));
+        given(handoffs.lock(any())).willReturn(RoundHandoffPort.Handoff.EMPTY);
 
-        handler.resolve(GAME_ID, ERA_NUMBER);
-
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should(atLeastOnce()).publish(captor.capture());
-        var paradoxDetected = captor.getAllValues().stream()
-                .map(TimelineEventEnvelope::payload)
-                .filter(ParadoxDetected.class::isInstance)
-                .map(ParadoxDetected.class::cast)
-                .findFirst()
-                .orElseThrow();
-        assertThat(paradoxDetected.paradoxes()).singleElement().satisfies(paradox -> {
-            assertThat(paradox.type()).isEqualTo(ParadoxType.CHAIN_CONFLICT);
-            assertThat(paradox.affectedEventId()).isEqualTo(eventId);
-            assertThat(paradox.affectedOutcomeIds()).containsExactly(pendingOutcomeId);
-        });
-    }
-
-    @Test
-    void resolve_pendingLinkNotAnnihilated_publishesNoParadox() {
-        var eventId = UUID.randomUUID();
-        var outcomeId = UUID.randomUUID();
-        var futureEvent = draftedFutureEvent(eventId, outcomeId);
-
-        given(eraIndex.findByGameIdAndEraNumber(GAME_ID, ERA_NUMBER))
-                .willReturn(List.of(new IndexedEventId(eventId, 0)));
-        given(futureEvents.findById(eventId)).willReturn(futureEvent);
-        givenActiveChainWithPendingLink(eventId, outcomeId);
-
-        handler.resolve(GAME_ID, ERA_NUMBER);
-
-        var captor = ArgumentCaptor.forClass(TimelineEventEnvelope.class);
-        then(publisher).should(atLeastOnce()).publish(captor.capture());
-        assertThat(captor.getAllValues().stream().map(TimelineEventEnvelope::payload))
-                .noneMatch(ParadoxDetected.class::isInstance);
-    }
-
-    private void givenActiveChainWithPendingLink(UUID eventId, UUID pendingOutcomeId) {
-        var chainId = UUID.randomUUID();
-        given(chainSagas.findOpenByGame(GAME_ID))
-                .willReturn(List.of(new WeaverChainSagaState(
-                        chainId, GAME_ID, UUID.randomUUID(), WeaverChainSagaStatus.OPEN, false, null, null, null)));
-        given(chains.findById(chainId)).willReturn(chainWithPendingLink(chainId, eventId, pendingOutcomeId));
-    }
-
-    private static WeaverChain chainWithPendingLink(UUID chainId, UUID eventId, UUID outcomeId) {
-        return WeaverChain.replay(
-                chainId,
-                List.of(
-                        new WeaverChainStarted(chainId, UUID.randomUUID(), GAME_ID),
-                        new ChainLinkThreaded(chainId, eventId, outcomeId, ERA_NUMBER)));
+        assertThatThrownBy(() -> handler.resolve(GAME_ID, ERA_NUMBER))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Missing settled round at objective settlement");
+        then(eraIndex).should(never()).complete(any());
+        then(publisher).shouldHaveNoInteractions();
     }
 
     /**
