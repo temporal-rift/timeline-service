@@ -22,11 +22,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -315,13 +319,48 @@ class EventsDrawnGameEventHandlerTest {
         order.verify(publisher).publish(argThat(message -> opening.equals(message.payload())));
     }
 
-    @Test
-    void revealBeforeGameStartedCannotDraftOrPublish() {
+    static Stream<ObjectiveMarkRules> invalidLaunchRules() {
+        return Stream.of(
+                null, new ObjectiveMarkRules(0, 1), new ObjectiveMarkRules(4, 1), new ObjectiveMarkRules(5, 2));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidLaunchRules")
+    void invalidLaunchCannotPinRules(ObjectiveMarkRules rules) {
         var game = UUID.randomUUID();
-        var id = UUID.randomUUID();
-        var draw = new EventsDrawnPayload(
+        var event = UUID.randomUUID();
+        var players = List.of(new GameStartedPlayer(UUID.randomUUID(), "Ada"));
+        var payload = new GameStartedPayload(game, UUID.randomUUID(), players, 1, 21, rules);
+        var message = MessageBuilder.fromMessage(KafkaTestMessages.withHeaders(payload, event, "GameStarted", 1))
+                .setHeader("gameId", game.toString())
+                .build();
+        given(processedEvents.claim(event, "futureevent.rules")).willReturn(true);
+
+        assertThatThrownBy(() -> consumer.pinRules(message)).isInstanceOf(IllegalArgumentException.class);
+        then(eraIndex).should(never()).pinObjectiveRules(any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 6})
+    void rejectsEmptyOpeningOrEraOutsideLaunchBounds(int era) {
+        var game = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        pinRules(game);
+        given(processedEvents.claim(event, CONSUMER)).willReturn(true);
+        var draw = era == 1 ? new EventsDrawnPayload(game, era, List.of()) : validDraw(game, era);
+        var message = KafkaTestMessages.withHeaders(draw, event, EVENT_TYPE, 1);
+
+        assertThatThrownBy(() -> consumer.handle(message))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("Invalid objective era");
+        then(futureEvents).shouldHaveNoInteractions();
+        then(publisher).shouldHaveNoInteractions();
+    }
+
+    private static EventsDrawnPayload validDraw(UUID game, int era) {
+        return new EventsDrawnPayload(
                 game,
-                1,
+                era,
                 List.of(new EventsDrawnFutureEvent(
                         UUID.randomUUID(),
                         UUID.randomUUID(),
@@ -333,6 +372,13 @@ class EventsDrawnGameEventHandlerTest {
                                 new EventsDrawnOutcome(UUID.randomUUID(), 1, "b", 30),
                                 new EventsDrawnOutcome(UUID.randomUUID(), 2, "c", 20)),
                         CarryOverState.FRESH)));
+    }
+
+    @Test
+    void revealBeforeGameStartedCannotDraftOrPublish() {
+        var game = UUID.randomUUID();
+        var id = UUID.randomUUID();
+        var draw = validDraw(game, 1);
         given(processedEvents.claim(id, CONSUMER)).willReturn(true);
         var message = KafkaTestMessages.withHeaders(draw, id, EVENT_TYPE, 1);
         assertThatThrownBy(() -> consumer.handle(message))

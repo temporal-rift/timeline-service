@@ -12,6 +12,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
 import io.github.temporalrift.timeline.domain.port.out.ExecutionProbe;
@@ -33,8 +35,9 @@ class InMemoryRuntimeIT {
 
     private final List<Map<String, Object>> published = new CopyOnWriteArrayList<>();
 
-    @Test
-    void prematureDrawRollsBackItsClaimSoTheSameEnvelopeCanOpenAfterLaunch() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void redriveRestoresLaunchThenOpeningThenTheMissingHalfOfTheRound(boolean closeFirst) {
         try (var host = InMemoryTimelineHost.start(published::add).configureExecution()) {
             var game = UUID.randomUUID();
             var seats = List.of(UUID.randomUUID(), UUID.randomUUID());
@@ -59,15 +62,39 @@ class InMemoryRuntimeIT {
             assertThat(index.findByGameIdAndEraNumber(game, 1)).isEmpty();
             assertThat(published).isEmpty();
 
+            var handoffs = host.bean(RoundHandoffPort.class);
+            var key = new Coordinate(game, 1, 1);
+            var close = GameEventRecords.actionRoundClosed(game, UUID.randomUUID(), 1, 1);
+            var passes =
+                    seats.stream().map(player -> Map.of("playerId", player)).toList();
+            var plan = request(game, 1, passes, List.of());
+            var parked = closeFirst ? plan : close;
+            delivery.accept(closeFirst ? close : plan);
+            var waiting = handoffs.lock(key);
+            assertThat(waiting.closed()).isEqualTo(closeFirst);
+            assertThat(waiting.input() != null).isEqualTo(!closeFirst);
+            assertThatThrownBy(() -> delivery.accept(parked))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Missing game rules");
+            assertThat(handoffs.lock(key)).isEqualTo(waiting);
+
             delivery.accept(GameEventRecords.gameStarted(game, seats));
             delivery.accept(GameEventRecords.eraStarted(game, UUID.randomUUID(), 1, seats));
+            assertThatThrownBy(() -> delivery.accept(parked))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("Missing objective opening");
             delivery.accept(draw);
             delivery.accept(draw);
             assertThat(index.opening(game, 1).orElseThrow().events())
                     .singleElement()
                     .satisfies(card -> assertThat(card.eventId()).isEqualTo(event));
+            assertThat(handoffs.lock(key)).isEqualTo(waiting);
+            delivery.accept(parked);
+            delivery.accept(parked);
+            assertThat(handoffs.lock(key).settled()).isTrue();
             await().atMost(Duration.ofSeconds(30))
-                    .untilAsserted(() -> assertThat(eventTypes(game)).containsExactly("EraOpeningPublished"));
+                    .untilAsserted(() -> assertThat(eventTypes(game))
+                            .containsExactly("EraOpeningPublished", "RoundResolutionSettled"));
         }
     }
 
