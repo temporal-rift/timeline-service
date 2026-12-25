@@ -2,6 +2,7 @@ package io.github.temporalrift.timeline.infrastructure.adapter.out.inmemory;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -52,6 +53,15 @@ class InMemoryFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
             throw new IllegalStateException("Cannot update contributions outside an open era");
         }
         contributions.put(key, state);
+    }
+
+    @Override
+    public Optional<Integer> latestConnectionEra(UUID gameId) {
+        return connections.entries(state -> true).stream()
+                .map(Map.Entry::getKey)
+                .filter(key -> key.gameId().equals(gameId))
+                .map(Era::number)
+                .max(Integer::compare);
     }
 
     @Override

@@ -35,6 +35,11 @@ class JpaFutureEventEraIndexAdapter implements FutureEventEraIndexPort {
     }
 
     @Override
+    public Optional<Integer> latestConnectionEra(UUID gameId) {
+        return objectives.latestConnectionEra(gameId);
+    }
+
+    @Override
     public Optional<WeaverConnections> connections(UUID gameId, int eraNumber) {
         objectives.lockEra(gameId, eraNumber);
         return readConnections(gameId, eraNumber);

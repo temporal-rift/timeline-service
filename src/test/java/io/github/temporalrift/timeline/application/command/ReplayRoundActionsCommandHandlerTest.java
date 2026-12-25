@@ -73,7 +73,6 @@ import io.github.temporalrift.timeline.domain.futureevent.ProbabilityBand;
 import io.github.temporalrift.timeline.domain.futureevent.ProbabilityShift;
 import io.github.temporalrift.timeline.domain.futureevent.SimultaneousShift;
 import io.github.temporalrift.timeline.domain.port.out.CascadeCarryForwardPort;
-import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.IndexedEventId;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort.Writing;
@@ -113,9 +112,6 @@ class ReplayRoundActionsCommandHandlerTest {
 
     @Mock
     FutureEventEraIndexPort eraIndex;
-
-    @Mock
-    EraPlayersPort eraPlayers;
 
     @Mock
     ScanEntitlementPort scanEntitlements;
@@ -166,7 +162,6 @@ class ReplayRoundActionsCommandHandlerTest {
                 resolveEra,
                 futureEvents,
                 eraIndex,
-                eraPlayers,
                 scanEntitlements,
                 cascadeCarryForward,
                 rules,
@@ -182,7 +177,7 @@ class ReplayRoundActionsCommandHandlerTest {
         var event = UUID.randomUUID();
         var outcome = UUID.randomUUID();
         pending(player, event, outcome, true);
-        given(eraPlayers.findLatestEraNumber(GAME_ID)).willReturn(Optional.of(ERA_NUMBER));
+        given(eraIndex.latestConnectionEra(GAME_ID)).willReturn(Optional.of(ERA_NUMBER));
 
         handler.endGame(GAME_ID);
 

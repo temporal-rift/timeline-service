@@ -23,6 +23,9 @@ interface ObjectiveEraJpaRepository extends Repository<ObjectiveEraEntity, Objec
 
     <T> Optional<T> findByGameIdAndEraNumber(UUID gameId, int eraNumber, Class<T> projection);
 
+    @Query("select max(e.eraNumber) from ObjectiveEraEntity e where e.gameId = :gameId and e.connections is not null")
+    Optional<Integer> latestConnectionEra(UUID gameId);
+
     @Query(
             value = "SELECT era_number FROM objective_era WHERE game_id=:gameId AND era_number=:eraNumber FOR UPDATE",
             nativeQuery = true)

@@ -33,19 +33,6 @@ public interface EraPlayersPortContract {
     }
 
     @Test
-    @DisplayName("era players: the latest era number is the highest recorded for the game")
-    default void eraPlayers_latestEraIsTheHighest() {
-        var gameId = UUID.randomUUID();
-        assertThat(eraPlayers().findLatestEraNumber(gameId)).isEmpty();
-
-        eraPlayers().save(gameId, 2, List.of());
-        eraPlayers().save(gameId, 1, List.of());
-        eraPlayers().save(UUID.randomUUID(), 9, List.of());
-
-        assertThat(eraPlayers().findLatestEraNumber(gameId)).contains(2);
-    }
-
-    @Test
     @DisplayName("era players: a second roster for the same era is refused")
     default void eraPlayers_secondRosterForAnEraIsRefused() {
         var gameId = UUID.randomUUID();

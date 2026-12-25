@@ -9,7 +9,6 @@ import org.springframework.transaction.annotation.Transactional;
 import io.github.temporalrift.timeline.application.port.in.GetChainUseCase;
 import io.github.temporalrift.timeline.domain.membership.NotGameParticipantException;
 import io.github.temporalrift.timeline.domain.membership.NotWeaverException;
-import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.GameMembershipPort;
 import io.github.temporalrift.timeline.domain.weaverchain.ChainNotFoundException;
@@ -23,12 +22,10 @@ class GetChainQueryHandler implements GetChainUseCase {
 
     private final GameMembershipPort memberships;
     private final FutureEventEraIndexPort index;
-    private final EraPlayersPort eraPlayers;
 
-    GetChainQueryHandler(GameMembershipPort memberships, FutureEventEraIndexPort index, EraPlayersPort eraPlayers) {
+    GetChainQueryHandler(GameMembershipPort memberships, FutureEventEraIndexPort index) {
         this.memberships = memberships;
         this.index = index;
-        this.eraPlayers = eraPlayers;
     }
 
     @Override
@@ -38,8 +35,7 @@ class GetChainQueryHandler implements GetChainUseCase {
         if (!membership.faction().isWeaver()) {
             throw new NotWeaverException();
         }
-        var state = eraPlayers
-                .findLatestEraNumber(gameId)
+        var state = index.latestConnectionEra(gameId)
                 .flatMap(era -> index.readConnections(gameId, era))
                 .filter(connections -> playerId.equals(connections.lineage().playerId()))
                 .filter(connections -> connections.pending() != null

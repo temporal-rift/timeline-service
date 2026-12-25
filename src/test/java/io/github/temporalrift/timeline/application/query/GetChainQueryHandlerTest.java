@@ -3,7 +3,9 @@ package io.github.temporalrift.timeline.application.query;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import java.util.List;
 import java.util.Optional;
@@ -21,7 +23,6 @@ import io.github.temporalrift.timeline.domain.membership.GameMembership;
 import io.github.temporalrift.timeline.domain.membership.MemberFaction;
 import io.github.temporalrift.timeline.domain.membership.NotGameParticipantException;
 import io.github.temporalrift.timeline.domain.membership.NotWeaverException;
-import io.github.temporalrift.timeline.domain.port.out.EraPlayersPort;
 import io.github.temporalrift.timeline.domain.port.out.FutureEventEraIndexPort;
 import io.github.temporalrift.timeline.domain.port.out.GameMembershipPort;
 import io.github.temporalrift.timeline.domain.weaverchain.ChainNotFoundException;
@@ -33,9 +34,6 @@ class GetChainQueryHandlerTest {
 
     @Mock
     GameMembershipPort memberships;
-
-    @Mock
-    EraPlayersPort eraPlayers;
 
     @InjectMocks
     GetChainQueryHandler handler;
@@ -54,7 +52,7 @@ class GetChainQueryHandlerTest {
         var target = new Target(UUID.randomUUID(), UUID.randomUUID());
         var state = WeaverConnections.atOpening(lineage, java.util.Map.of(), List.of())
                 .thread(player, target, WeaverConnections.ThreadStatus.LIVE);
-        given(eraPlayers.findLatestEraNumber(game)).willReturn(Optional.of(3));
+        given(index.latestConnectionEra(game)).willReturn(Optional.of(3));
         given(index.readConnections(game, 3)).willReturn(Optional.of(state));
 
         var result = handler.get(game, player);
@@ -71,7 +69,7 @@ class GetChainQueryHandlerTest {
         var game = UUID.randomUUID();
         var player = UUID.randomUUID();
         givenMembership(game, player, MemberFaction.WEAVERS);
-        given(eraPlayers.findLatestEraNumber(game)).willReturn(Optional.of(3));
+        given(index.latestConnectionEra(game)).willReturn(Optional.of(3));
         var first = new Link(UUID.randomUUID(), UUID.randomUUID(), 1);
         var second = new Link(UUID.randomUUID(), UUID.randomUUID(), 2);
         var restart = new Link(UUID.randomUUID(), UUID.randomUUID(), 3);
@@ -109,7 +107,7 @@ class GetChainQueryHandlerTest {
 
         assertThatThrownBy(() -> handler.get(gameId, playerId)).isInstanceOf(NotWeaverException.class);
 
-        verifyNoInteractions(eraPlayers, index);
+        verifyNoInteractions(index);
     }
 
     @Test
@@ -120,7 +118,7 @@ class GetChainQueryHandlerTest {
 
         assertThatThrownBy(() -> handler.get(gameId, playerId)).isInstanceOf(NotGameParticipantException.class);
 
-        verifyNoInteractions(eraPlayers, index);
+        verifyNoInteractions(index);
     }
 
     @Test
@@ -129,7 +127,8 @@ class GetChainQueryHandlerTest {
         var player = UUID.randomUUID();
         givenMembership(game, player, MemberFaction.WEAVERS);
         assertThatThrownBy(() -> handler.get(game, player)).isInstanceOf(ChainNotFoundException.class);
-        verifyNoInteractions(index);
+        verify(index).latestConnectionEra(game);
+        verifyNoMoreInteractions(index);
     }
 
     @Test
@@ -141,7 +140,7 @@ class GetChainQueryHandlerTest {
         givenMembership(game, other, MemberFaction.WEAVERS);
         var target = new Target(UUID.randomUUID(), UUID.randomUUID());
         var state = connections(player, List.of(), List.of());
-        given(eraPlayers.findLatestEraNumber(game)).willReturn(Optional.of(1));
+        given(index.latestConnectionEra(game)).willReturn(Optional.of(1));
         given(index.readConnections(game, 1))
                 .willReturn(Optional.of(state.thread(player, target, WeaverConnections.ThreadStatus.LIVE)))
                 .willReturn(Optional.of(state.thread(player, target, WeaverConnections.ThreadStatus.LIVE)))
